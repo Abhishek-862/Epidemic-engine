@@ -1,0 +1,210 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: validate-events
+spec:
+  params:
+    - name: kafka-bootstrap
+      type: string
+    - name: input-topic
+      type: string
+    - name: output-topic
+      type: string
+    - name: batch-size
+      type: string
+      default: "100"
+  steps:
+    - name: process
+      image: python:3.11-slim
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      script: |
+        #!/usr/bin/env sh
+        pip install kafka-python-ng --target=/tmp/pkgs --quiet
+        PYTHONPATH=/tmp/pkgs python3 - <<'PYEOF'
+        import sys
+        sys.path.insert(0, '/tmp/pkgs')
+
+        import json
+        import logging
+        from datetime import datetime, timezone
+        from kafka import KafkaConsumer, KafkaProducer
+
+        logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+        log = logging.getLogger(__name__)
+
+        KAFKA_BOOTSTRAP = "$(params.kafka-bootstrap)"
+        INPUT_TOPIC     = "$(params.input-topic)"
+        OUTPUT_TOPIC    = "$(params.output-topic)"
+        BATCH_SIZE      = int("$(params.batch-size)")
+
+        VALID_EVENT_TYPES = {"symptom_report", "clinic_visit", "environmental_conditions"}
+        REQUIRED_FIELDS   = {"event_id", "event_type", "patient_id", "timestamp"}
+
+        def is_iso8601(value):
+            try:
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+                return True
+            except (ValueError, AttributeError):
+                return False
+
+        def validate(event):
+            missing = REQUIRED_FIELDS - event.keys()
+            if missing:
+                return False, f"missing fields: {missing}"
+            if event["event_type"] not in VALID_EVENT_TYPES:
+                return False, f"invalid event_type: {event['event_type']}"
+            if not is_iso8601(event["timestamp"]):
+                return False, f"unparseable timestamp: {event['timestamp']}"
+            return True, None
+
+        consumer = KafkaConsumer(
+            INPUT_TOPIC,
+            bootstrap_servers=KAFKA_BOOTSTRAP,
+            auto_offset_reset="earliest",
+            enable_auto_commit=False,
+            group_id=None,
+            value_deserializer=lambda m: json.loads(m.decode("utf-8")),
+            consumer_timeout_ms=30000,
+        )
+
+        producer = KafkaProducer(
+            bootstrap_servers=KAFKA_BOOTSTRAP,
+            value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+        )
+
+        valid_count   = 0
+        invalid_count = 0
+        processed     = 0
+
+        log.info("Starting validate-events: reading from %s", INPUT_TOPIC)
+
+        for message in consumer:
+            event = message.value
+            ok, reason = validate(event)
+            if ok:
+                producer.send(OUTPUT_TOPIC, value=event)
+                valid_count += 1
+            else:
+                log.warning("INVALID event discarded — %s | event: %s", reason, event)
+                invalid_count += 1
+
+            processed += 1
+            if processed >= BATCH_SIZE:
+                break
+
+        producer.flush()
+        consumer.close()
+        log.info("Done. valid=%d invalid=%d", valid_count, invalid_count)
+        PYEOF
+---
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: route-and-enrich
+spec:
+  params:
+    - name: kafka-bootstrap
+      type: string
+    - name: input-topic
+      type: string
+    - name: symptom-topic
+      type: string
+    - name: clinic-topic
+      type: string
+    - name: environmental-topic
+      type: string
+    - name: team-id
+      type: string
+    - name: batch-size
+      type: string
+      default: "100"
+  steps:
+    - name: process
+      image: python:3.11-slim
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      script: |
+        #!/usr/bin/env sh
+        pip install kafka-python-ng --target=/tmp/pkgs --quiet
+        PYTHONPATH=/tmp/pkgs python3 - <<'PYEOF'
+        import sys
+        sys.path.insert(0, '/tmp/pkgs')
+
+        import json
+        import logging
+        from datetime import datetime, timezone
+        from kafka import KafkaConsumer, KafkaProducer
+
+        logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+        log = logging.getLogger(__name__)
+
+        KAFKA_BOOTSTRAP     = "$(params.kafka-bootstrap)"
+        INPUT_TOPIC         = "$(params.input-topic)"
+        SYMPTOM_TOPIC       = "$(params.symptom-topic)"
+        CLINIC_TOPIC        = "$(params.clinic-topic)"
+        ENVIRONMENTAL_TOPIC = "$(params.environmental-topic)"
+        TEAM_ID             = "$(params.team-id)"
+        BATCH_SIZE          = int("$(params.batch-size)")
+
+        ROUTE_MAP = {
+            "symptom_report":          SYMPTOM_TOPIC,
+            "clinic_visit":            CLINIC_TOPIC,
+            "environmental_conditions": ENVIRONMENTAL_TOPIC,
+        }
+
+        consumer = KafkaConsumer(
+            INPUT_TOPIC,
+            bootstrap_servers=KAFKA_BOOTSTRAP,
+            auto_offset_reset="earliest",
+            enable_auto_commit=False,
+            group_id=None,
+            value_deserializer=lambda m: json.loads(m.decode("utf-8")),
+            consumer_timeout_ms=30000,
+        )
+
+        producer = KafkaProducer(
+            bootstrap_servers=KAFKA_BOOTSTRAP,
+            value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+        )
+
+        routed_count = 0
+        processed    = 0
+
+        log.info("Starting route-and-enrich: reading from %s", INPUT_TOPIC)
+
+        for message in consumer:
+            event = message.value
+
+            # Enrich
+            event["team_id"]              = TEAM_ID
+            event["processing_timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            event["event_source"]         = "ds551-event-generator"
+
+            # Route
+            target_topic = ROUTE_MAP.get(event.get("event_type"))
+            if target_topic:
+                producer.send(target_topic, value=event)
+                log.info("Routed %s -> %s", event.get("event_id"), target_topic)
+                routed_count += 1
+            else:
+                log.warning("Unknown event_type, skipping: %s", event.get("event_type"))
+
+            processed += 1
+            if processed >= BATCH_SIZE:
+                break
+
+        producer.flush()
+        consumer.close()
+        log.info("Done. routed=%d", routed_count)
+        PYEOF

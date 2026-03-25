@@ -1,0 +1,24 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: epidemic-pipeline-run-8
+spec:
+  pipelineRef:
+    name: epidemic-pipeline
+  params:
+    - name: kafka-bootstrap
+      value: "my-cluster-kafka-bootstrap.ds551-2026-spring-9ab13b.svc.cluster.local:9092"
+    - name: input-topic
+      value: "ds551-s26.solution.raw"
+    - name: validated-topic
+      value: "ds551-s26.team09.validated"
+    - name: symptom-topic
+      value: "ds551-s26.team09.symptom_reports"
+    - name: clinic-topic
+      value: "ds551-s26.team09.clinic_visits"
+    - name: environmental-topic
+      value: "ds551-s26.team09.environmental"
+    - name: team-id
+      value: "team09"
+    - name: batch-size
+      value: "100"

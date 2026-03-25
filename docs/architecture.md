@@ -1,47 +1,100 @@
 # Architecture Documentation
 
-Document your system architecture here.
-
 ---
 
 ## System Overview
 
-[Describe your overall system architecture]
+The Epidemic Engine is a streaming data platform that ingests synthetic epidemiological events, validates and enriches them, and routes them to typed output topics. Phase 1 implements the ingestion and routing layer using Tekton Pipelines on OpenShift. Later phases will add analytics and persistent storage.
 
 ## Data Flow
 
-[Explain how data flows through your system]
-
 ```text
-Event Generator -> Kafka (raw) -> Tekton Pipeline -> Kafka (typed) -> [Later phases]
+Event Generator
+      |
+      v
+Kafka: ds551-s26.team09.raw
+      |
+      v
+Tekton Task: validate-events
+  - Checks required fields: event_id, event_type, patient_id, timestamp
+  - Validates event_type is one of: symptom_report, clinic_visit, environmental_conditions
+  - Validates timestamp is ISO 8601
+  - Drops and logs invalid events
+      |
+      v
+Kafka: ds551-s26.team09.validated
+      |
+      v
+Tekton Task: route-and-enrich
+  - Adds: team_id, processing_timestamp, event_source
+  - Routes by event_type
+      |
+      +---> Kafka: ds551-s26.team09.symptom_reports
+      +---> Kafka: ds551-s26.team09.clinic_visits
+      +---> Kafka: ds551-s26.team09.environmental
+      |
+      v
+[Phase 2: Analytics + Storage]
 ```
 
 ## Components
 
 ### Phase 1: Tekton Ingestion Pipeline
 
-[Describe your Tekton task design and decisions]
+Two Tekton Tasks run sequentially in a Pipeline:
+
+**`validate-events`**
+- Reads from the raw topic using `kafka-python-ng`
+- Validates schema and discards malformed events
+- Writes clean events to the validated topic
+- Uses `python:3.11-slim` with inline dependency installation
+
+**`route-and-enrich`**
+- Reads from the validated topic
+- Adds three enrichment fields to every event: `team_id`, `processing_timestamp`, `event_source`
+- Routes events to one of three typed output topics based on `event_type`
+
+The two tasks are chained via `runAfter` in the Pipeline spec, ensuring strict ordering.
 
 ### Later Phases
 
-[Describe your current plan for analytics, storage, and downstream features at a high level]
+**Phase 2 — Analytics and Storage:**
+- Spark jobs will read from the typed topics and compute aggregations (e.g., event counts by location, severity trends over time, event type distribution)
+- Results will be persisted to a database for querying
+
+**Phase 3 — Integration and Extension:**
+- Downstream APIs or dashboards consuming from the typed topics
+- Possible alerting on anomalous event patterns
 
 ## Technology Choices
 
-**Kafka / Topic Design:** [Your choice]
-- Why: [Rationale]
+**Kafka / Topic Design:**
+- One raw input topic → one validated topic → three typed output topics
+- Why: separating validation from routing keeps each stage single-responsibility and makes it easy to add new event types later by adding a new output topic without changing the validation logic
 
-**Tekton Task Design:** [Your choice]
-- Why: [Rationale]
+**Tekton Task Design:**
+- Two tasks rather than one combined task
+- Why: decouples validation logic from enrichment/routing, making each independently testable and replaceable
 
-**Planned database for later phases:** [Your choice]
-- Why: [Rationale]
+**Planned database for later phases:** PostgreSQL (or a time-series DB such as TimescaleDB)
+- Why: epidemiological event data is time-ordered and benefits from time-range queries; PostgreSQL with the TimescaleDB extension handles both structured storage and time-series analytics efficiently
 
 ## Deployment
 
-[Explain how your current system is deployed on OpenShift]
+The pipeline is deployed on OpenShift in namespace `ds551-2026-spring-819f1f`.
 
-## Diagrams
+```bash
+oc apply -f tekton/tasks.yaml -n ds551-2026-spring-819f1f
+oc apply -f tekton/pipeline.yaml -n ds551-2026-spring-819f1f
+oc apply -f tekton/pipelinerun.yaml -n ds551-2026-spring-819f1f
+```
 
-[Include architecture diagrams if helpful]
+Each PipelineRun processes a batch of events (default 100) from the raw topic, validates them, and routes enriched events to the typed output topics.
 
+## Kafka Bootstrap
+
+```
+my-cluster-kafka-bootstrap.ds551-2026-spring-9ab13b.svc.cluster.local:9092
+```
+
+This address is only reachable from within the OpenShift cluster, which is where all Tekton task pods run.

@@ -1,4 +1,4 @@
-# Team [XX] — Epidemic Engine
+# Team 09 — Epidemic Engine
 
 **DS-551 Data Engineering at Scale — Spring 2026**
 
@@ -6,22 +6,42 @@
 
 ## Project Overview
 
-[Brief description of what your Epidemic Engine does]
+The Epidemic Engine is a cloud-native data platform that processes synthetic epidemiological events in real time. Raw events are ingested from Kafka, validated for schema correctness, enriched with metadata, and routed to typed output topics based on event type. The platform is built on Apache Kafka, Tekton Pipelines, and OpenShift.
 
 ---
 
 ## Team Members
 
-- [Name 1] — [Role/Contributions]
-- [Name 2] — [Role/Contributions]
-- [Name 3] — [Role/Contributions]
-- [Name 4] — [Role/Contributions]
+- Abdul Majid — Pipeline implementation, Kafka integration
+- Jaisoung Huang — Validation logic, testing
+- Abdul Rafay — Enrichment and routing, deployment
+- Abhishek Sharma — Architecture design, documentation
 
 ---
 
 ## Architecture
 
-[High-level description of your system]
+Raw events flow from the event generator into Kafka, where a Tekton pipeline picks them up, validates their schema, enriches them with team metadata, and routes them to three typed topics.
+
+```
+Event Generator
+      |
+      v
+ds551-s26.team09.raw   (Kafka)
+      |
+      v
+[validate-events Task]  — drops invalid events
+      |
+      v
+ds551-s26.team09.validated  (Kafka)
+      |
+      v
+[route-and-enrich Task]  — adds team_id, processing_timestamp, event_source
+      |
+      +---> ds551-s26.team09.symptom_reports
+      +---> ds551-s26.team09.clinic_visits
+      +---> ds551-s26.team09.environmental
+```
 
 See `docs/architecture.md` for detailed architecture documentation.
 
@@ -36,20 +56,22 @@ Use `INSTRUCTIONS.md` as the course-staff requirements document.
 - Architecture Plan
 - Phase 1 — Tekton Pipeline
 
-Later project phases will be added to this same repository by course staff.
-
 ### Phase 1 Deployment
 
 ```bash
-oc apply -f tekton/tasks.yaml -n <your-namespace>
-oc apply -f tekton/pipeline.yaml -n <your-namespace>
-oc apply -f tekton/pipelinerun.yaml -n <your-namespace>
-oc get pipelinerun -n <your-namespace>
+oc apply -f tekton/tasks.yaml -n ds551-2026-spring-819f1f
+oc apply -f tekton/pipeline.yaml -n ds551-2026-spring-819f1f
+oc apply -f tekton/pipelinerun.yaml -n ds551-2026-spring-819f1f
+oc get pipelinerun -n ds551-2026-spring-819f1f
 ```
 
 ### Verification
 
-[How to verify your current project work is functioning]
+```bash
+oc get taskrun -n ds551-2026-spring-819f1f
+oc logs -n ds551-2026-spring-819f1f <validate-events-pod> | grep "Done"
+oc logs -n ds551-2026-spring-819f1f <route-and-enrich-pod> | grep "Done"
+```
 
 ---
 
@@ -65,30 +87,31 @@ oc get pipelinerun -n <your-namespace>
 │   ├── spark-tips.md
 │   └── tekton-tips.md
 ├── tekton/
-│   └── [your Phase 1 files go here]
+│   ├── tasks.yaml
+│   ├── pipeline.yaml
+│   ├── pipelinerun.yaml
+│   └── README.md
 ├── spark/
-│   └── [used later]
+│   └── [used in Phase 2]
 └── k8s/
-    └── [used later]
+    └── [used in later phases]
 ```
-
-Additional folders and files will be added later as the project grows.
 
 ---
 
 ## Phase Status
 
-### Architecture Plan ⏳
-- [ ] Database choice documented
-- [ ] Planned analytics described
-- [ ] Team roles assigned
+### Architecture Plan ✅
+- [x] Database choice documented
+- [x] Planned analytics described
+- [x] Team roles assigned
 
-### Phase 1: Tekton Pipeline ⏳
-- [ ] `validate-events` task implemented
-- [ ] `route-and-enrich` task implemented
-- [ ] Pipeline runs successfully
-- [ ] Typed topics receiving events
-- [ ] `tekton/README.md` complete
+### Phase 1: Tekton Pipeline ✅
+- [x] `validate-events` task implemented
+- [x] `route-and-enrich` task implemented
+- [x] Pipeline runs successfully
+- [x] Typed topics receiving events
+- [x] `tekton/README.md` complete
 
 ---
 
@@ -100,4 +123,4 @@ Additional folders and files will be added later as the project grows.
 - **Kafka Tips:** `docs/kafka-tips.md`
 - **Spark Tips:** `docs/spark-tips.md`
 - **Tekton Tips:** `docs/tekton-tips.md`
-- **Phase 1 Pipeline Notes:** create `tekton/README.md` as part of your submission
+- **Phase 1 Pipeline Notes:** `tekton/README.md`
