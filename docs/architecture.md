@@ -13,7 +13,7 @@ The Epidemic Engine is a streaming data platform that ingests synthetic epidemio
 │                        DATA SOURCE                              │
 │              Synthetic Epidemiological Event Generator          │
 │         (produces symptom_report, clinic_visit,                 │
-│          environmental_conditions events as JSON)               │
+│          hospital_admission events as JSON)                     │
 └──────────────────────────┬──────────────────────────────────────┘
                            │
                            ▼
@@ -51,7 +51,7 @@ The Epidemic Engine is a streaming data platform that ingests synthetic epidemio
           ┌────────────────┼────────────────┐
           ▼                ▼                ▼
   ds551-s26.team09  ds551-s26.team09  ds551-s26.team09
-  .symptom_reports  .clinic_visits    .environmental
+  .symptom_reports  .clinic_visits    .hospital_admissions
           │                │                │
           └────────────────┼────────────────┘
                            │
@@ -104,7 +104,7 @@ Kafka: ds551-s26.team09.raw
       v
 Tekton Task: validate-events
   - Checks required fields: event_id, event_type, patient_id, timestamp
-  - Validates event_type is one of: symptom_report, clinic_visit, environmental_conditions
+  - Validates event_type is one of: symptom_report, clinic_visit, hospital_admission
   - Validates timestamp is ISO 8601
   - Drops and logs invalid events
       |
@@ -118,7 +118,7 @@ Tekton Task: route-and-enrich
       |
       +---> Kafka: ds551-s26.team09.symptom_reports
       +---> Kafka: ds551-s26.team09.clinic_visits
-      +---> Kafka: ds551-s26.team09.environmental
+      +---> Kafka: ds551-s26.team09.hospital_admissions
       |
       v
 [Phase 2: Analytics + Storage]
