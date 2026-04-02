@@ -71,6 +71,82 @@
 
 ---
 
+## Terminal Commands Used
+
+All commands were run against the OpenShift cluster namespace `ds551-2026-spring-819f1f`.
+
+### Deploy pipeline
+```bash
+oc apply -f tekton/tasks.yaml -n ds551-2026-spring-819f1f
+oc apply -f tekton/pipeline.yaml -n ds551-2026-spring-819f1f
+oc apply -f tekton/pipelinerun.yaml -n ds551-2026-spring-819f1f
+```
+
+### Check pipeline and task status
+```bash
+oc get pipelinerun -n ds551-2026-spring-819f1f
+oc get taskrun -n ds551-2026-spring-819f1f --selector=tekton.dev/pipelineRun=epidemic-pipeline-run-8
+```
+
+### View task logs
+```bash
+oc logs -n ds551-2026-spring-819f1f -l tekton.dev/taskRun=epidemic-pipeline-run-8-validate-events
+oc logs -n ds551-2026-spring-819f1f -l tekton.dev/taskRun=epidemic-pipeline-run-8-route-and-enrich
+```
+
+### Check resource quota
+```bash
+oc describe resourcequota -n ds551-2026-spring-819f1f
+```
+
+### Scale down deployments to free memory (required before re-run)
+```bash
+oc scale deployment a03-consumer -n ds551-2026-spring-819f1f --replicas=0
+oc scale deployment a03-producer -n ds551-2026-spring-819f1f --replicas=0
+oc scale deployment health-events-api -n ds551-2026-spring-819f1f --replicas=1
+```
+
+### Produce test events to raw topic
+```bash
+oc exec -n ds551-2026-spring-819f1f health-events-api-54ffd88bbf-wlrd7 -- sh -c \
+'PYTHONPATH=/tmp/pkgs python3 << EOF
+import sys, json, uuid
+from datetime import datetime, timezone
+sys.path.insert(0, "/tmp/pkgs")
+from kafka import KafkaProducer
+bootstrap = "my-cluster-kafka-bootstrap.ds551-2026-spring-9ab13b.svc.cluster.local:9092"
+producer = KafkaProducer(bootstrap_servers=bootstrap, value_serializer=lambda v: json.dumps(v).encode("utf-8"))
+event_types = ["symptom_report", "clinic_visit", "hospital_admission"]
+for i in range(10):
+    event = {"event_id": str(uuid.uuid4()), "event_type": event_types[i % 3], "patient_id": "patient-" + str(i).zfill(3), "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "location": "Boston, MA", "severity": "moderate"}
+    producer.send("ds551-s26.solution.raw", value=event)
+producer.flush()
+producer.close()
+print("Done. 10 events sent.")
+EOF'
+```
+
+### Consume enriched events from typed output topics
+```bash
+oc exec -n ds551-2026-spring-819f1f health-events-api-54ffd88bbf-wlrd7 -- sh -c \
+'PYTHONPATH=/tmp/pkgs python3 /tmp/consume_enriched.py'
+```
+
+### Re-run pipeline (delete old run first, then re-apply)
+```bash
+oc delete pipelinerun epidemic-pipeline-run-8 -n ds551-2026-spring-819f1f
+oc apply -f tekton/pipelinerun.yaml -n ds551-2026-spring-819f1f
+```
+
+### Git commands
+```bash
+git add tekton/tasks.yaml tekton/pipeline.yaml tekton/pipelinerun.yaml
+git commit -m "Fix event schema: replace environmental_conditions with hospital_admission"
+git push origin main
+```
+
+---
+
 ## Reflection
 
 AI tools accelerated boilerplate setup (YAML structure, Kafka client code, documentation scaffolding) significantly. However, the real debugging work — reading pod logs, checking resource quotas, inspecting Kafka topic offsets, finding accessible pods in the namespace — required understanding the actual error output and reasoning about the live cluster state. AI suggestions needed to be verified against actual cluster behavior; several were wrong on the first attempt.
