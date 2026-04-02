@@ -13,7 +13,7 @@ The Epidemic Engine is a cloud-native data platform that processes synthetic epi
 ## Team Members
 
 - Abdul Majid — Pipeline implementation, Kafka integration
-- Jaisoung Huang — Validation logic, testing
+- Jiasong Huang — Validation logic, testing
 - Abdul Rafay — Enrichment and routing, deployment
 - Abhishek Sharma — Architecture design, documentation
 

@@ -6,6 +6,93 @@
 
 The Epidemic Engine is a streaming data platform that ingests synthetic epidemiological events, validates and enriches them, and routes them to typed output topics. Phase 1 implements the ingestion and routing layer using Tekton Pipelines on OpenShift. Later phases will add analytics and persistent storage.
 
+## End-to-End Architecture Diagram
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                        DATA SOURCE                              │
+│              Synthetic Epidemiological Event Generator          │
+│         (produces symptom_report, clinic_visit,                 │
+│          environmental_conditions events as JSON)               │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                     KAFKA — RAW TOPIC                           │
+│                  ds551-s26.solution.raw                         │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+              ┌────────────▼────────────┐
+              │   TEKTON TASK (Phase 1) │
+              │     validate-events     │
+              │  - checks required      │
+              │    fields               │
+              │  - validates event_type │
+              │  - validates ISO 8601   │
+              │    timestamp            │
+              │  - drops invalid events │
+              └────────────┬────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                   KAFKA — VALIDATED TOPIC                       │
+│                 ds551-s26.team09.validated                      │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+              ┌────────────▼────────────┐
+              │   TEKTON TASK (Phase 1) │
+              │     route-and-enrich    │
+              │  - adds team_id,        │
+              │    processing_timestamp,│
+              │    event_source         │
+              │  - routes by event_type │
+              └────────────┬────────────┘
+                           │
+          ┌────────────────┼────────────────┐
+          ▼                ▼                ▼
+  ds551-s26.team09  ds551-s26.team09  ds551-s26.team09
+  .symptom_reports  .clinic_visits    .environmental
+          │                │                │
+          └────────────────┼────────────────┘
+                           │
+              ┌────────────▼────────────┐
+              │   SPARK JOBS (Phase 2)  │
+              │                         │
+              │  1. Event count by      │
+              │     location            │
+              │  2. Severity trend      │
+              │     over time           │
+              │  3. Event type          │
+              │     distribution        │
+              └────────────┬────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                DATABASE — PostgreSQL / TimescaleDB              │
+│         Stores aggregated results, time-series metrics,         │
+│                  and processed event records                    │
+└──────────┬──────────────────────────────────┬───────────────────┘
+           │                                  │
+           ▼                                  ▼
+┌──────────────────────┐          ┌───────────────────────┐
+│  REST API (Phase 3)  │          │  Dashboard (Phase 3)  │
+│  FastAPI service     │          │  Grafana connected to │
+│  serves analytics    │          │  TimescaleDB —        │
+│  by location, time,  │          │  real-time charts of  │
+│  event type          │          │  trends & hotspots    │
+└──────────────────────┘          └───────────────────────┘
+                           │
+              ┌────────────▼────────────┐
+              │  ALERTING (Phase 3)     │
+              │  Spark Structured       │
+              │  Streaming monitors     │
+              │  rolling event counts   │
+              │  — triggers alert if    │
+              │  spike >2x baseline     │
+              │  in a 5-min window      │
+              └─────────────────────────┘
+```
+
 ## Data Flow
 
 ```text
