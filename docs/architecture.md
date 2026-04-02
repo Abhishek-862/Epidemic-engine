@@ -146,8 +146,11 @@ The two tasks are chained via `runAfter` in the Pipeline spec, ensuring strict o
 ### Later Phases
 
 **Phase 2 — Analytics and Storage:**
-- Spark jobs will read from the typed topics and compute aggregations (e.g., event counts by location, severity trends over time, event type distribution)
-- Results will be persisted to a database for querying
+- Spark jobs will read from the three typed topics (`symptom_reports`, `clinic_visits`, `hospital_admissions`) and compute the following aggregations:
+  1. **Event Count by Location** — counts events grouped by `location` field across all three topics; useful for identifying geographic hotspots and regions with elevated epidemic activity
+  2. **Severity Trend Over Time** — computes a time-windowed aggregation of events grouped by `severity` and `event_type`; useful for detecting whether conditions are escalating, e.g. a rise in high-severity `hospital_admission` events signals a worsening outbreak
+  3. **Event Type Distribution** — tracks the proportion of `symptom_report` vs `clinic_visit` vs `hospital_admission` events over rolling time windows; useful for monitoring the progression of the epidemic (e.g. a shift from symptom reports toward hospital admissions indicates disease severity is increasing)
+- Results will be persisted to a PostgreSQL/TimescaleDB database for querying
 
 **Phase 3 — Integration and Extension:**
 - Downstream APIs or dashboards consuming from the typed topics
