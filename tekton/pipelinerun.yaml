@@ -16,8 +16,8 @@ spec:
       value: "ds551-s26.team09.symptom_reports"
     - name: clinic-topic
       value: "ds551-s26.team09.clinic_visits"
-    - name: environmental-topic
-      value: "ds551-s26.team09.environmental"
+    - name: hospital-admissions-topic
+      value: "ds551-s26.team09.hospital_admissions"
     - name: team-id
       value: "team09"
     - name: batch-size

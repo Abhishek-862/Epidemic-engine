@@ -14,7 +14,7 @@ spec:
       type: string
     - name: clinic-topic
       type: string
-    - name: environmental-topic
+    - name: hospital-admissions-topic
       type: string
     - name: team-id
       type: string
@@ -49,8 +49,8 @@ spec:
           value: $(params.symptom-topic)
         - name: clinic-topic
           value: $(params.clinic-topic)
-        - name: environmental-topic
-          value: $(params.environmental-topic)
+        - name: hospital-admissions-topic
+          value: $(params.hospital-admissions-topic)
         - name: team-id
           value: $(params.team-id)
         - name: batch-size

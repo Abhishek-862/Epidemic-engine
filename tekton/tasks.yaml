@@ -43,7 +43,7 @@ spec:
         OUTPUT_TOPIC    = "$(params.output-topic)"
         BATCH_SIZE      = int("$(params.batch-size)")
 
-        VALID_EVENT_TYPES = {"symptom_report", "clinic_visit", "environmental_conditions"}
+        VALID_EVENT_TYPES = {"symptom_report", "clinic_visit", "hospital_admission"}
         REQUIRED_FIELDS   = {"event_id", "event_type", "patient_id", "timestamp"}
 
         def is_iso8601(value):
@@ -117,7 +117,7 @@ spec:
       type: string
     - name: clinic-topic
       type: string
-    - name: environmental-topic
+    - name: hospital-admissions-topic
       type: string
     - name: team-id
       type: string
@@ -153,14 +153,14 @@ spec:
         INPUT_TOPIC         = "$(params.input-topic)"
         SYMPTOM_TOPIC       = "$(params.symptom-topic)"
         CLINIC_TOPIC        = "$(params.clinic-topic)"
-        ENVIRONMENTAL_TOPIC = "$(params.environmental-topic)"
+        HOSPITAL_ADMISSIONS_TOPIC = "$(params.hospital-admissions-topic)"
         TEAM_ID             = "$(params.team-id)"
         BATCH_SIZE          = int("$(params.batch-size)")
 
         ROUTE_MAP = {
-            "symptom_report":          SYMPTOM_TOPIC,
-            "clinic_visit":            CLINIC_TOPIC,
-            "environmental_conditions": ENVIRONMENTAL_TOPIC,
+            "symptom_report":   SYMPTOM_TOPIC,
+            "clinic_visit":     CLINIC_TOPIC,
+            "hospital_admission": HOSPITAL_ADMISSIONS_TOPIC,
         }
 
         consumer = KafkaConsumer(
