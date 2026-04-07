@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Epidemic Engine — Team 09 Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: #0f1117;
+      color: #e0e0e0;
+      padding: 24px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 28px;
+      border-bottom: 1px solid #2a2d3a;
+      padding-bottom: 16px;
+    }
+
+    header h1 { font-size: 1.4rem; color: #ffffff; }
+    header span { font-size: 0.8rem; color: #888; }
+
+    .section-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: #5c8aff;
+      margin-bottom: 12px;
+      margin-top: 28px;
+      font-weight: 600;
+    }
+
+    .grid {
+      display: grid;
+      gap: 16px;
+    }
+
+    .grid-3 { grid-template-columns: repeat(3, 1fr); }
+    .grid-2 { grid-template-columns: repeat(2, 1fr); }
+
+    .card {
+      background: #1a1d27;
+      border: 1px solid #2a2d3a;
+      border-radius: 10px;
+      padding: 20px;
+    }
+
+    .card h3 {
+      font-size: 0.85rem;
+      color: #aaa;
+      margin-bottom: 4px;
+      font-weight: 400;
+    }
+
+    .card .value {
+      font-size: 2rem;
+      font-weight: 700;
+      color: #fff;
+    }
+
+    .card .sub {
+      font-size: 0.75rem;
+      color: #666;
+      margin-top: 4px;
+    }
+
+    .card .trend-up   { color: #f87171; font-size: 0.8rem; }
+    .card .trend-down { color: #4ade80; font-size: 0.8rem; }
+
+    .chart-card {
+      background: #1a1d27;
+      border: 1px solid #2a2d3a;
+      border-radius: 10px;
+      padding: 20px;
+    }
+
+    .chart-card h3 {
+      font-size: 0.9rem;
+      color: #ccc;
+      margin-bottom: 6px;
+    }
+
+    .chart-card .meta {
+      font-size: 0.72rem;
+      color: #555;
+      margin-bottom: 16px;
+    }
+
+    .chart-wrap { position: relative; height: 220px; }
+
+    .hotspot-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .hotspot-item {
+      background: #12151f;
+      border-radius: 6px;
+      padding: 10px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .hotspot-item .city { font-size: 0.82rem; color: #ccc; }
+    .hotspot-item .count { font-size: 0.9rem; font-weight: 600; }
+
+    .bar-fill {
+      height: 4px;
+      border-radius: 2px;
+      margin-top: 6px;
+      background: #5c8aff;
+      opacity: 0.6;
+    }
+
+    .high   { color: #f87171; }
+    .medium { color: #fbbf24; }
+    .low    { color: #4ade80; }
+
+    footer {
+      margin-top: 36px;
+      font-size: 0.72rem;
+      color: #444;
+      text-align: center;
+      border-top: 1px solid #2a2d3a;
+      padding-top: 14px;
+    }
+
+    @media (max-width: 900px) {
+      .grid-3, .grid-2 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>Epidemic Engine — Team 09</h1>
+    <div style="font-size:0.78rem;color:#555;margin-top:4px;">
+      Topics: ds551-s26.team09.symptom_reports &nbsp;|&nbsp; clinic_visits &nbsp;|&nbsp; hospital_admissions
+    </div>
+  </div>
+  <span id="clock"></span>
+</header>
+
+<!-- KPI Row -->
+<div class="section-label">Live Event Counts (last 24h)</div>
+<div class="grid grid-3">
+  <div class="card">
+    <h3>Symptom Reports</h3>
+    <div class="value">1,284</div>
+    <div class="sub">Fields: event_type, processing_timestamp</div>
+    <div class="trend-up">▲ 12% vs yesterday</div>
+  </div>
+  <div class="card">
+    <h3>Clinic Visits</h3>
+    <div class="value">437</div>
+    <div class="sub">Fields: event_type, processing_timestamp</div>
+    <div class="trend-up">▲ 8% vs yesterday</div>
+  </div>
+  <div class="card">
+    <h3>Hospital Admissions</h3>
+    <div class="value">91</div>
+    <div class="sub">Fields: event_type, processing_timestamp</div>
+    <div class="trend-up">▲ 23% vs yesterday</div>
+  </div>
+</div>
+
+<!-- Consumer 1: Epidemiologist -->
+<div class="section-label">Consumer 1 — Public Health Epidemiologist</div>
+<div class="grid grid-2">
+
+  <!-- Panel 1: Daily New Cases Trend -->
+  <div class="chart-card">
+    <h3>Daily New Cases Trend (7-day)</h3>
+    <div class="meta">Fields: event_type · processing_timestamp &nbsp;|&nbsp; Decision: Is the curve flattening?</div>
+    <div class="chart-wrap">
+      <canvas id="dailyTrendChart"></canvas>
+    </div>
+  </div>
+
+  <!-- Panel 2: Symptom-to-Hospitalization Ratio -->
+  <div class="chart-card">
+    <h3>Symptom → Clinic → Admission Funnel</h3>
+    <div class="meta">Fields: event_type · timestamp &nbsp;|&nbsp; Decision: Is outbreak severity increasing?</div>
+    <div class="chart-wrap">
+      <canvas id="funnelChart"></canvas>
+    </div>
+  </div>
+
+</div>
+
+<!-- Panel 3: Geographic Hotspots -->
+<div style="margin-top:16px;">
+  <div class="chart-card">
+    <h3>Geographic Hotspot Map — Event Count by Location</h3>
+    <div class="meta">Fields: location · event_type · processing_timestamp &nbsp;|&nbsp; Decision: Where to deploy field response teams?</div>
+    <div class="hotspot-grid">
+      <div>
+        <div class="hotspot-item">
+          <div>
+            <div class="city">Boston, MA</div>
+            <div class="bar-fill" style="width:100%"></div>
+          </div>
+          <div class="count high">412</div>
+        </div>
+        <div class="hotspot-item" style="margin-top:8px">
+          <div>
+            <div class="city">Cambridge, MA</div>
+            <div class="bar-fill" style="width:75%"></div>
+          </div>
+          <div class="count high">309</div>
+        </div>
+        <div class="hotspot-item" style="margin-top:8px">
+          <div>
+            <div class="city">Somerville, MA</div>
+            <div class="bar-fill" style="width:55%"></div>
+          </div>
+          <div class="count medium">226</div>
+        </div>
+      </div>
+      <div>
+        <div class="hotspot-item">
+          <div>
+            <div class="city">Brookline, MA</div>
+            <div class="bar-fill" style="width:42%"></div>
+          </div>
+          <div class="count medium">173</div>
+        </div>
+        <div class="hotspot-item" style="margin-top:8px">
+          <div>
+            <div class="city">Newton, MA</div>
+            <div class="bar-fill" style="width:28%"></div>
+          </div>
+          <div class="count low">114</div>
+        </div>
+        <div class="hotspot-item" style="margin-top:8px">
+          <div>
+            <div class="city">Quincy, MA</div>
+            <div class="bar-fill" style="width:18%"></div>
+          </div>
+          <div class="count low">74</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Consumer 2: Hospital Capacity Planner -->
+<div class="section-label">Consumer 2 — Hospital Capacity Planner</div>
+<div class="grid grid-3">
+
+  <!-- Panel 4: Admission Rate per Hour -->
+  <div class="chart-card" style="grid-column: span 2;">
+    <h3>Hospital Admission Rate (per hour, last 24h)</h3>
+    <div class="meta">Fields: event_type · location · processing_timestamp &nbsp;|&nbsp; Decision: Activate surge capacity?</div>
+    <div class="chart-wrap">
+      <canvas id="admissionRateChart"></canvas>
+    </div>
+  </div>
+
+  <!-- Panel 5: Severity Distribution -->
+  <div class="chart-card">
+    <h3>Admission Severity Distribution</h3>
+    <div class="meta">Fields: severity · event_type &nbsp;|&nbsp; Decision: ICU vs general ward allocation</div>
+    <div class="chart-wrap">
+      <canvas id="severityChart"></canvas>
+    </div>
+  </div>
+
+</div>
+
+<!-- Panel 6: 7-day Admission Forecast -->
+<div style="margin-top:16px;">
+  <div class="chart-card">
+    <h3>7-Day Admission Forecast (rolling average)</h3>
+    <div class="meta">Fields: event_type · timestamp &nbsp;|&nbsp; Decision: Staffing and supply procurement</div>
+    <div class="chart-wrap" style="height:180px">
+      <canvas id="forecastChart"></canvas>
+    </div>
+  </div>
+</div>
+
+<footer>
+  Epidemic Engine · Team 09 · DS-551 Spring 2026 &nbsp;|&nbsp;
+  Data feeds: ds551-s26.team09.symptom_reports · clinic_visits · hospital_admissions &nbsp;|&nbsp;
+  Enrichment fields: team_id · processing_timestamp · event_source
+</footer>
+
+<script>
+  // Clock
+  function updateClock() {
+    document.getElementById('clock').textContent = new Date().toLocaleString();
+  }
+  updateClock();
+  setInterval(updateClock, 1000);
+
+  const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+  const hours = Array.from({length:24}, (_,i) => i + ':00');
+
+  const COLORS = {
+    symptom:    '#5c8aff',
+    clinic:     '#fbbf24',
+    admission:  '#f87171',
+    forecast:   '#a78bfa',
+    high:       '#f87171',
+    moderate:   '#fbbf24',
+    low:        '#4ade80',
+  };
+
+  // Chart defaults
+  Chart.defaults.color = '#888';
+  Chart.defaults.borderColor = '#2a2d3a';
+  Chart.defaults.font.family = 'Segoe UI, sans-serif';
+  Chart.defaults.font.size = 11;
+
+  // Panel 1: Daily Trend
+  new Chart(document.getElementById('dailyTrendChart'), {
+    type: 'line',
+    data: {
+      labels: days,
+      datasets: [
+        { label: 'Symptom Reports', data: [920,980,1050,1100,1190,1240,1284], borderColor: COLORS.symptom,   backgroundColor: COLORS.symptom + '22',   tension: 0.4, fill: true, pointRadius: 3 },
+        { label: 'Clinic Visits',   data: [310,330,360,380,410,425,437],      borderColor: COLORS.clinic,    backgroundColor: COLORS.clinic + '22',    tension: 0.4, fill: true, pointRadius: 3 },
+        { label: 'Admissions',      data: [52, 58, 63, 70, 78, 85, 91],       borderColor: COLORS.admission, backgroundColor: COLORS.admission + '22', tension: 0.4, fill: true, pointRadius: 3 },
+      ]
+    },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } }, scales: { y: { beginAtZero: true } } }
+  });
+
+  // Panel 2: Funnel
+  new Chart(document.getElementById('funnelChart'), {
+    type: 'bar',
+    data: {
+      labels: days,
+      datasets: [
+        { label: 'Symptom Reports', data: [920,980,1050,1100,1190,1240,1284], backgroundColor: COLORS.symptom + 'cc' },
+        { label: 'Clinic Visits',   data: [310,330,360,380,410,425,437],      backgroundColor: COLORS.clinic + 'cc' },
+        { label: 'Admissions',      data: [52, 58, 63, 70, 78, 85, 91],       backgroundColor: COLORS.admission + 'cc' },
+      ]
+    },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } }, scales: { y: { beginAtZero: true }, x: { stacked: false } } }
+  });
+
+  // Panel 4: Admission rate per hour
+  new Chart(document.getElementById('admissionRateChart'), {
+    type: 'bar',
+    data: {
+      labels: hours,
+      datasets: [{
+        label: 'Hospital Admissions',
+        data: [1,0,1,0,0,1,2,3,5,6,7,5,4,6,7,8,6,5,4,3,2,2,1,1],
+        backgroundColor: COLORS.admission + 'bb',
+        borderColor: COLORS.admission,
+        borderWidth: 1,
+        borderRadius: 3,
+      }]
+    },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } } }
+  });
+
+  // Panel 5: Severity donut
+  new Chart(document.getElementById('severityChart'), {
+    type: 'doughnut',
+    data: {
+      labels: ['High', 'Moderate', 'Low'],
+      datasets: [{
+        data: [23, 51, 26],
+        backgroundColor: [COLORS.high, COLORS.moderate, COLORS.low],
+        borderWidth: 0,
+        hoverOffset: 6,
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } },
+      cutout: '65%'
+    }
+  });
+
+  // Panel 6: Forecast
+  new Chart(document.getElementById('forecastChart'), {
+    type: 'line',
+    data: {
+      labels: ['Apr 1','Apr 2','Apr 3','Apr 4','Apr 5','Apr 6','Apr 7','Apr 8','Apr 9','Apr 10','Apr 11','Apr 12','Apr 13','Apr 14'],
+      datasets: [
+        {
+          label: 'Actual Admissions',
+          data: [52,58,63,70,78,85,91,null,null,null,null,null,null,null],
+          borderColor: COLORS.admission, backgroundColor: COLORS.admission + '33',
+          tension: 0.4, fill: true, pointRadius: 3,
+        },
+        {
+          label: '7-day Rolling Forecast',
+          data: [null,null,null,null,null,null,91,97,104,110,117,123,129,135],
+          borderColor: COLORS.forecast, backgroundColor: COLORS.forecast + '22',
+          borderDash: [5,4], tension: 0.4, fill: true, pointRadius: 2,
+        }
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } },
+      scales: { y: { beginAtZero: false } }
+    }
+  });
+</script>
+
+</body>
+</html>
