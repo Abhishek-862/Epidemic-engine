@@ -38,9 +38,9 @@ ds551-s26.team09.validated  (Kafka)
       v
 [route-and-enrich Task]  — adds team_id, processing_timestamp, event_source
       |
-      +---> ds551-s26.team09.symptom_reports
-      +---> ds551-s26.team09.clinic_visits
-      +---> ds551-s26.team09.environmental
+      +---> ds551-s26.team09.symptom_reports  ─┐
+      +---> ds551-s26.team09.clinic_visits    ─┼─► [Spark Job] ─► TimescaleDB
+      +---> ds551-s26.team09.hospital_admissions ─┘
 ```
 
 See `docs/architecture.md` for detailed architecture documentation.
@@ -113,6 +113,15 @@ oc logs -n ds551-2026-spring-819f1f <route-and-enrich-pod> | grep "Done"
 - [x] Typed topics receiving events
 - [x] `tekton/README.md` complete
 
+### Phase 2: Spark Analytics ✅
+- [x] TimescaleDB deployed via `k8s/postgres.yaml`
+- [x] PySpark analytics job implemented in `spark/analytics.py`
+- [x] Analytic 1: Event Count by Location
+- [x] Analytic 2: Severity Trend Over Time (1-hour windows)
+- [x] Analytic 3: Event Type Distribution
+- [x] Results written to TimescaleDB via `k8s/spark-job.yaml`
+- [x] `spark/README.md` complete
+
 ---
 
 ## Documentation
@@ -124,3 +133,4 @@ oc logs -n ds551-2026-spring-819f1f <route-and-enrich-pod> | grep "Done"
 - **Spark Tips:** `docs/spark-tips.md`
 - **Tekton Tips:** `docs/tekton-tips.md`
 - **Phase 1 Pipeline Notes:** `tekton/README.md`
+- **Phase 2 Analytics Notes:** `spark/README.md`

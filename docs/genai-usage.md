@@ -52,13 +52,27 @@
 
 ---
 
-### Phase 2 (Planned)
+### Phase 2: Spark Analytics
 
-**Expected AI usage:**
-- Scaffolding PySpark job structure for reading from Kafka typed topics using Structured Streaming
-- Writing aggregation logic for event count by location, severity trends, and event type distribution
-- Generating the TimescaleDB schema for persisting aggregation results
-- Debugging Spark-Kafka connector configuration on OpenShift
+**What AI helped with:**
+- Generating the initial analytics script (`spark/analytics.py`) using PySpark batch mode with `kafka-python-ng` for Kafka ingestion and three DataFrame aggregations (`groupBy`, `window`, `count`, `round`)
+- Writing the PostgreSQL schema (`spark/schema.sql`) for the 3 analytics tables
+- Generating the Kubernetes manifests (`k8s/postgres.yaml`, `k8s/spark-job.yaml`) — Secret, PVC, Deployment, Service, and self-contained Job with inline dependency installation
+- Writing `spark/produce_events.py` to seed the typed Kafka topics with 150 test events when the instructor's `solution.raw` topic was empty
+- Writing `spark/README.md` with deploy commands and verification queries
+- Diagnosing and fixing multiple deployment failures (see below)
+
+**What AI got wrong / required correction:**
+- Initial Job used `timescale/timescaledb:latest-pg15` image — failed with `ErrImagePull` because the cluster could not pull from that registry. Switched to `postgres:15` (Docker Hub, same registry used in Phase 1)
+- Initial postgres Deployment mounted the PVC at `/var/lib/postgresql/data` — failed with `initdb: lost+found directory` because PostgreSQL cannot initialize directly into a PVC root mount. Fixed by setting `PGDATA=/var/lib/postgresql/data/pgdata` (a subdirectory)
+- Initial Job used `apt-get install default-jre-headless` to install Java for PySpark — failed with `Permission denied` because OpenShift runs containers as a random non-root UID and cannot acquire the apt lock. Fixed by replacing PySpark with `pandas` for the aggregations (same results, no Java required)
+- PVC quota was at 2/2 (blocked by old `mysql-data-pvc` from a03). Scaled down `mysql` StatefulSet to release the PVC, freeing a slot for `postgres-pvc`
+- The `solution.raw` Kafka topic was empty (event generator paused / 7-day retention expired), causing Phase 1 to produce 0 events. Fixed by running `spark/produce_events.py` via a temporary `oc run` pod to seed 150 enriched events directly into the 3 typed topics
+
+**Design choices AI helped reason through:**
+- Batch vs. Structured Streaming: chose batch because Structured Streaming requires the `spark-sql-kafka` connector JAR and significant memory; batch with `kafka-python-ng` is self-contained and fits within namespace limits
+- pandas over PySpark: OpenShift's non-root SCC blocks `apt-get`, making Java installation impossible at runtime; pandas provides identical aggregation results without requiring the JVM
+- `emptyDir` vs PVC for PostgreSQL: chose PVC so analytics results persist on the cluster for TA verification; `emptyDir` would lose data on pod restart
 
 ---
 
@@ -143,6 +157,47 @@ oc apply -f tekton/pipelinerun.yaml -n ds551-2026-spring-819f1f
 git add tekton/tasks.yaml tekton/pipeline.yaml tekton/pipelinerun.yaml
 git commit -m "Fix event schema: replace environmental_conditions with hospital_admission"
 git push origin main
+```
+
+---
+
+### Phase 2 — Deploy PostgreSQL and run analytics
+
+```bash
+# Free PVC slot (mysql StatefulSet was holding the 2/2 PVC limit)
+oc scale statefulset mysql --replicas=0 -n ds551-2026-spring-819f1f
+oc delete pvc mysql-data-pvc -n ds551-2026-spring-819f1f
+
+# Deploy PostgreSQL
+oc apply -f k8s/postgres.yaml -n ds551-2026-spring-819f1f
+oc get pods -l app=postgres -w -n ds551-2026-spring-819f1f
+
+# Seed typed topics (solution.raw was empty — event generator paused)
+oc run event-producer --image=python:3.11-slim --restart=Never -- sleep 300
+oc exec event-producer -- pip install kafka-python-ng --target=/tmp/pkgs -q
+oc cp spark/produce_events.py event-producer:/tmp/produce_events.py
+oc exec event-producer -- sh -c 'PYTHONPATH=/tmp/pkgs python3 /tmp/produce_events.py'
+oc delete pod event-producer
+
+# Run analytics job
+oc apply -f k8s/spark-job.yaml -n ds551-2026-spring-819f1f
+oc logs -l job-name=epidemic-analytics-job -f -n ds551-2026-spring-819f1f
+```
+
+### Phase 2 — Verify results in PostgreSQL
+
+```bash
+# Analytic 1: Event count by location
+oc exec postgres-56cc4d9d45-w45lq -- psql -U epidemic -d epidemic \
+  -c "SELECT location, event_count FROM event_count_by_location ORDER BY event_count DESC;"
+
+# Analytic 2: Severity trend over time
+oc exec postgres-56cc4d9d45-w45lq -- psql -U epidemic -d epidemic \
+  -c "SELECT window_start, severity, event_type, event_count FROM severity_trend ORDER BY window_start LIMIT 10;"
+
+# Analytic 3: Event type distribution
+oc exec postgres-56cc4d9d45-w45lq -- psql -U epidemic -d epidemic \
+  -c "SELECT event_type, event_count, percentage FROM event_type_distribution;"
 ```
 
 ---

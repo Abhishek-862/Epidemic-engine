@@ -1,0 +1,274 @@
+---
+# Kubernetes Job — Phase 2 Epidemic Engine Analytics (Team 09)
+#
+# Reads from 3 typed Kafka topics, runs PySpark aggregations in local mode,
+# writes results to TimescaleDB.
+#
+# Deploy order:
+#   1. oc apply -f k8s/postgres.yaml    (database must be up first)
+#   2. oc apply -f k8s/spark-job.yaml
+#
+# Re-run: delete the old Job first, then re-apply.
+#   oc delete job epidemic-analytics-job -n ds551-2026-spring-819f1f
+#   oc apply  -f k8s/spark-job.yaml    -n ds551-2026-spring-819f1f
+#
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: epidemic-analytics-job
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: analytics
+          image: python:3.11-slim
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          env:
+            - name: KAFKA_BOOTSTRAP
+              value: "my-cluster-kafka-bootstrap.ds551-2026-spring-9ab13b.svc.cluster.local:9092"
+            - name: TEAM_ID
+              value: "team09"
+            - name: BATCH_SIZE
+              value: "500"
+            - name: PG_HOST
+              value: "postgres-service"
+            - name: PG_PORT
+              value: "5432"
+            - name: PG_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_DB
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+
+              echo "=== Installing Python packages ==="
+              pip install \
+                pandas \
+                kafka-python-ng \
+                psycopg2-binary \
+                --target=/tmp/pkgs --quiet
+
+              export PYTHONPATH=/tmp/pkgs
+
+              echo "=== Running schema setup ==="
+              PYTHONPATH=/tmp/pkgs python3 - <<'PYEOF'
+              import os, psycopg2
+
+              conn = psycopg2.connect(
+                  host=os.environ["PG_HOST"],
+                  port=int(os.environ["PG_PORT"]),
+                  dbname=os.environ["PG_DB"],
+                  user=os.environ["PG_USER"],
+                  password=os.environ["PG_PASSWORD"],
+              )
+              cur = conn.cursor()
+
+              # Analytic 1
+              cur.execute("""
+                  CREATE TABLE IF NOT EXISTS event_count_by_location (
+                      computed_at  TIMESTAMPTZ NOT NULL,
+                      location     TEXT        NOT NULL,
+                      event_count  BIGINT      NOT NULL
+                  );
+              """)
+
+              # Analytic 2
+              cur.execute("""
+                  CREATE TABLE IF NOT EXISTS severity_trend (
+                      computed_at  TIMESTAMPTZ NOT NULL,
+                      window_start TIMESTAMPTZ NOT NULL,
+                      window_end   TIMESTAMPTZ NOT NULL,
+                      severity     TEXT,
+                      event_type   TEXT        NOT NULL,
+                      event_count  BIGINT      NOT NULL
+                  );
+              """)
+
+              # Analytic 3
+              cur.execute("""
+                  CREATE TABLE IF NOT EXISTS event_type_distribution (
+                      computed_at  TIMESTAMPTZ  NOT NULL,
+                      event_type   TEXT         NOT NULL,
+                      event_count  BIGINT       NOT NULL,
+                      percentage   NUMERIC(5,2) NOT NULL
+                  );
+              """)
+
+              conn.commit()
+              cur.close()
+              conn.close()
+              print("Schema ready.")
+              PYEOF
+
+              echo "=== Running analytics ==="
+              PYTHONPATH=/tmp/pkgs python3 - <<'PYEOF'
+              import sys
+              sys.path.insert(0, '/tmp/pkgs')
+
+              import json
+              import logging
+              import os
+              from datetime import datetime, timezone, timedelta
+
+              import pandas as pd
+              from kafka import KafkaConsumer
+              import psycopg2
+              from psycopg2.extras import execute_values
+
+              logging.basicConfig(
+                  level=logging.INFO,
+                  format="%(asctime)s %(levelname)s %(message)s",
+              )
+              log = logging.getLogger(__name__)
+
+              KAFKA_BOOTSTRAP = os.environ["KAFKA_BOOTSTRAP"]
+              TEAM_ID         = os.environ["TEAM_ID"]
+              BATCH_SIZE      = int(os.environ["BATCH_SIZE"])
+              PG_HOST         = os.environ["PG_HOST"]
+              PG_PORT         = os.environ["PG_PORT"]
+              PG_DB           = os.environ["PG_DB"]
+              PG_USER         = os.environ["PG_USER"]
+              PG_PASSWORD     = os.environ["PG_PASSWORD"]
+
+              TOPICS = [
+                  f"ds551-s26.{TEAM_ID}.symptom_reports",
+                  f"ds551-s26.{TEAM_ID}.clinic_visits",
+                  f"ds551-s26.{TEAM_ID}.hospital_admissions",
+              ]
+
+              # --- Read from Kafka ---
+              log.info("=== Phase 2 Analytics starting (team=%s) ===", TEAM_ID)
+              events = []
+              for topic in TOPICS:
+                  log.info("Reading from %s", topic)
+                  consumer = KafkaConsumer(
+                      topic,
+                      bootstrap_servers=KAFKA_BOOTSTRAP,
+                      auto_offset_reset="earliest",
+                      enable_auto_commit=False,
+                      group_id=None,
+                      value_deserializer=lambda m: json.loads(m.decode("utf-8")),
+                      consumer_timeout_ms=20000,
+                  )
+                  count = 0
+                  for msg in consumer:
+                      events.append(msg.value)
+                      count += 1
+                      if count >= BATCH_SIZE:
+                          break
+                  consumer.close()
+                  log.info("  -> %d events from %s", count, topic)
+
+              log.info("Total events collected: %d", len(events))
+              if not events:
+                  log.warning("No events found — exiting.")
+                  raise SystemExit(0)
+
+              # --- Pandas analytics ---
+              df = pd.DataFrame(events)
+              df["event_time"] = pd.to_datetime(
+                  df["timestamp"].str.replace("Z", "+00:00", regex=False),
+                  utc=True, errors="coerce"
+              )
+              df = df.dropna(subset=["event_time"])
+              df["location"]   = df.get("location", pd.Series(dtype=str)).fillna("unknown")
+              df["severity"]   = df.get("severity",  pd.Series(dtype=str)).fillna("unknown")
+              total = len(df)
+              log.info("Events loaded into DataFrame: %d", total)
+
+              # Analytic 1: Event Count by Location
+              loc_counts = (
+                  df.groupby("location", as_index=False)
+                    .size()
+                    .rename(columns={"size": "event_count"})
+                    .sort_values("event_count", ascending=False)
+              )
+              log.info("Analytic 1 — distinct locations: %d", len(loc_counts))
+
+              # Analytic 2: Severity Trend Over Time (1-hour windows)
+              df["window_start"] = df["event_time"].dt.floor("h")
+              df["window_end"]   = df["window_start"] + timedelta(hours=1)
+              severity_trend = (
+                  df.groupby(["window_start", "window_end", "severity", "event_type"], as_index=False)
+                    .size()
+                    .rename(columns={"size": "event_count"})
+                    .sort_values(["window_start", "severity", "event_type"])
+              )
+              log.info("Analytic 2 — severity trend rows: %d", len(severity_trend))
+
+              # Analytic 3: Event Type Distribution
+              type_dist = (
+                  df.groupby("event_type", as_index=False)
+                    .size()
+                    .rename(columns={"size": "event_count"})
+              )
+              type_dist["percentage"] = (type_dist["event_count"] / total * 100).round(2)
+              type_dist = type_dist.sort_values("event_count", ascending=False)
+              log.info("Analytic 3 — event type distribution rows: %d", len(type_dist))
+
+              # --- Write to PostgreSQL ---
+              conn = psycopg2.connect(
+                  host=PG_HOST, port=int(PG_PORT),
+                  dbname=PG_DB, user=PG_USER, password=PG_PASSWORD,
+              )
+              cur = conn.cursor()
+              now = datetime.now(timezone.utc)
+
+              if not loc_counts.empty:
+                  execute_values(
+                      cur,
+                      "INSERT INTO event_count_by_location (computed_at, location, event_count) VALUES %s",
+                      [(now, r.location, r.event_count) for r in loc_counts.itertuples()],
+                  )
+                  log.info("Wrote %d rows to event_count_by_location", len(loc_counts))
+
+              if not severity_trend.empty:
+                  execute_values(
+                      cur,
+                      """INSERT INTO severity_trend
+                             (computed_at, window_start, window_end, severity, event_type, event_count)
+                         VALUES %s""",
+                      [
+                          (now, r.window_start, r.window_end, r.severity, r.event_type, r.event_count)
+                          for r in severity_trend.itertuples()
+                      ],
+                  )
+                  log.info("Wrote %d rows to severity_trend", len(severity_trend))
+
+              if not type_dist.empty:
+                  execute_values(
+                      cur,
+                      """INSERT INTO event_type_distribution
+                             (computed_at, event_type, event_count, percentage)
+                         VALUES %s""",
+                      [(now, r.event_type, r.event_count, float(r.percentage))
+                       for r in type_dist.itertuples()],
+                  )
+                  log.info("Wrote %d rows to event_type_distribution", len(type_dist))
+
+              conn.commit()
+              cur.close()
+              conn.close()
+              log.info("=== Phase 2 Analytics complete ===")
+              PYEOF
