@@ -1,0 +1,4 @@
+# No external packages needed for the local SQLite demo.
+# Install psycopg2-binary only when connecting to a real PostgreSQL instance
+# (i.e., when PG_HOST is set in the environment).
+psycopg2-binary>=2.9  # optional — required only for PostgreSQL mode
