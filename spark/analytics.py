@@ -37,7 +37,7 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 KAFKA_BOOTSTRAP = os.environ.get(
     "KAFKA_BOOTSTRAP",
-    "my-cluster-kafka-bootstrap.ds551-2026-spring-9ab13b.svc.cluster.local:9092",
+    "kafka-team09.ds551-2026-spring-819f1f.svc.cluster.local:9092",
 )
 TEAM_ID     = os.environ.get("TEAM_ID", "team09")
 BATCH_SIZE  = int(os.environ.get("BATCH_SIZE", "500"))

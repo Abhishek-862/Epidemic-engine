@@ -33,7 +33,7 @@ spec:
               memory: 1Gi
           env:
             - name: KAFKA_BOOTSTRAP
-              value: "my-cluster-kafka-bootstrap.ds551-2026-spring-9ab13b.svc.cluster.local:9092"
+              value: "kafka-team09.ds551-2026-spring-819f1f.svc.cluster.local:9092"
             - name: TEAM_ID
               value: "team09"
             - name: BATCH_SIZE
