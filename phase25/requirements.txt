@@ -1,0 +1,10 @@
+# Phase 2.5 POC dependencies.
+#
+# Prophet is preferred but optional. If it is not installable in your
+# environment, forecast.py falls back to statsmodels SARIMA, and from
+# there to a seasonal-naive baseline. The POC always runs.
+pandas>=2.0
+numpy>=1.24,<2.0
+psycopg2-binary>=2.9
+statsmodels>=0.14
+prophet>=1.1; python_version < "3.13"
