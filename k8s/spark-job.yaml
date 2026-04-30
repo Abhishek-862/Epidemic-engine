@@ -68,6 +68,9 @@ spec:
             - |
               set -e
 
+              PY4J=$(ls /opt/spark/python/lib/py4j*.zip 2>/dev/null | head -1)
+              export PYTHONPATH=/opt/spark/python:${PY4J}:/tmp/pkgs:${PYTHONPATH}
+
               echo "=== Installing Python packages ==="
               pip3 install \
                 kafka-python-ng \
