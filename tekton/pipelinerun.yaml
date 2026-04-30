@@ -6,6 +6,8 @@ spec:
   pipelineRef:
     name: epidemic-pipeline
   params:
+    - name: input-kafka-bootstrap
+      value: "my-cluster-kafka-bootstrap.ds551-2026-spring-9ab13b.svc.cluster.local:9092"
     - name: kafka-bootstrap
       value: "kafka-team09.ds551-2026-spring-819f1f.svc.cluster.local:9092"
     - name: input-topic
