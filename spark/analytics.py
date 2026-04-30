@@ -3,7 +3,7 @@
 Phase 2 — Epidemic Engine Analytics (Team 09)
 
 Reads a batch of events from the 3 typed Kafka topics produced by Phase 1,
-runs 3 pandas aggregations, and writes the results to PostgreSQL.
+runs 3 PySpark aggregations in local[*] mode, and writes results to PostgreSQL.
 
 Analytics:
   1. Event Count by Location      — how many events came from each city
@@ -19,9 +19,10 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime, timezone, timedelta
 
-import pandas as pd
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
 from kafka import KafkaConsumer
 import psycopg2
 from psycopg2.extras import execute_values
@@ -57,7 +58,7 @@ TOPICS = [
 # ---------------------------------------------------------------------------
 # Step 1 — Read events from Kafka
 # ---------------------------------------------------------------------------
-def read_from_kafka(topics: list[str], batch_size: int) -> list[dict]:
+def read_from_kafka(topics: list, batch_size: int) -> list:
     events = []
     for topic in topics:
         log.info("Reading from topic: %s (up to %d events)", topic, batch_size)
@@ -83,58 +84,68 @@ def read_from_kafka(topics: list[str], batch_size: int) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Step 2 — Run pandas analytics
+# Step 2 — Run PySpark analytics
 # ---------------------------------------------------------------------------
-def run_analytics(events: list[dict]):
-    df = pd.DataFrame(events)
+def run_analytics(spark, events: list):
+    records = [
+        {
+            "event_id":   e.get("event_id", ""),
+            "event_type": e.get("event_type", "unknown"),
+            "patient_id": e.get("patient_id", ""),
+            "timestamp":  e.get("timestamp", ""),
+            "location":   e.get("location") or "unknown",
+            "severity":   e.get("severity") or "unknown",
+        }
+        for e in events
+    ]
 
-    # Parse ISO-8601 timestamps into timezone-aware datetime objects
-    df["event_time"] = pd.to_datetime(
-        df["timestamp"].str.replace("Z", "+00:00", regex=False),
-        utc=True, errors="coerce",
+    df = spark.createDataFrame(records)
+    df = (
+        df.withColumn(
+            "event_time",
+            F.to_timestamp(F.col("timestamp"), "yyyy-MM-dd'T'HH:mm:ssXXX"),
+        )
+        .filter(F.col("event_time").isNotNull())
     )
-    df = df.dropna(subset=["event_time"])
-    df["location"] = df.get("location", pd.Series(dtype=str)).fillna("unknown")
-    df["severity"]  = df.get("severity",  pd.Series(dtype=str)).fillna("unknown")
 
-    total = len(df)
-    log.info("Events loaded into DataFrame: %d", total)
+    total = df.count()
+    log.info("Events loaded into Spark DataFrame: %d", total)
 
     # -------------------------------------------------------------------
     # Analytic 1: Event Count by Location
     # -------------------------------------------------------------------
     loc_counts = (
-        df.groupby("location", as_index=False)
-          .size()
-          .rename(columns={"size": "event_count"})
-          .sort_values("event_count", ascending=False)
+        df.groupBy("location")
+          .count()
+          .withColumnRenamed("count", "event_count")
+          .orderBy(F.desc("event_count"))
     )
-    log.info("Analytic 1 — distinct locations: %d", len(loc_counts))
+    log.info("Analytic 1 — distinct locations: %d", loc_counts.count())
 
     # -------------------------------------------------------------------
     # Analytic 2: Severity Trend Over Time (1-hour tumbling windows)
     # -------------------------------------------------------------------
-    df["window_start"] = df["event_time"].dt.floor("h")
-    df["window_end"]   = df["window_start"] + timedelta(hours=1)
     severity_trend = (
-        df.groupby(["window_start", "window_end", "severity", "event_type"], as_index=False)
-          .size()
-          .rename(columns={"size": "event_count"})
-          .sort_values(["window_start", "severity", "event_type"])
+        df.withColumn("window_start", F.date_trunc("hour", F.col("event_time")))
+          .withColumn("window_end",   F.date_trunc("hour", F.col("event_time")) + F.expr("INTERVAL 1 HOUR"))
+          .groupBy("window_start", "window_end", "severity", "event_type")
+          .count()
+          .withColumnRenamed("count", "event_count")
+          .orderBy("window_start", "severity", "event_type")
     )
-    log.info("Analytic 2 — severity trend rows: %d", len(severity_trend))
+    log.info("Analytic 2 — severity trend rows: %d", severity_trend.count())
 
     # -------------------------------------------------------------------
     # Analytic 3: Event Type Distribution
     # -------------------------------------------------------------------
     type_dist = (
-        df.groupby("event_type", as_index=False)
-          .size()
-          .rename(columns={"size": "event_count"})
+        df.groupBy("event_type")
+          .count()
+          .withColumnRenamed("count", "event_count")
+          .withColumn("percentage", F.round(F.col("event_count") / total * 100, 2))
+          .orderBy(F.desc("event_count"))
     )
-    type_dist["percentage"] = (type_dist["event_count"] / total * 100).round(2)
-    type_dist = type_dist.sort_values("event_count", ascending=False)
-    log.info("Analytic 3 — event type distribution rows: %d", len(type_dist))
+    log.info("Analytic 3 — event type distribution rows: %d", type_dist.count())
 
     return loc_counts, severity_trend, type_dist
 
@@ -148,39 +159,40 @@ def write_to_postgres(loc_counts, severity_trend, type_dist):
         dbname=PG_DB, user=PG_USER, password=PG_PASSWORD,
     )
     cur = conn.cursor()
+    from datetime import datetime, timezone
     now = datetime.now(timezone.utc)
 
-    if not loc_counts.empty:
+    rows = loc_counts.collect()
+    if rows:
         execute_values(
             cur,
             "INSERT INTO event_count_by_location (computed_at, location, event_count) VALUES %s",
-            [(now, r.location, r.event_count) for r in loc_counts.itertuples()],
+            [(now, r.location, r.event_count) for r in rows],
         )
-        log.info("Wrote %d rows to event_count_by_location", len(loc_counts))
+        log.info("Wrote %d rows to event_count_by_location", len(rows))
 
-    if not severity_trend.empty:
+    rows = severity_trend.collect()
+    if rows:
         execute_values(
             cur,
             """INSERT INTO severity_trend
                    (computed_at, window_start, window_end, severity, event_type, event_count)
                VALUES %s""",
-            [
-                (now, r.window_start, r.window_end, r.severity, r.event_type, r.event_count)
-                for r in severity_trend.itertuples()
-            ],
+            [(now, r.window_start, r.window_end, r.severity, r.event_type, r.event_count)
+             for r in rows],
         )
-        log.info("Wrote %d rows to severity_trend", len(severity_trend))
+        log.info("Wrote %d rows to severity_trend", len(rows))
 
-    if not type_dist.empty:
+    rows = type_dist.collect()
+    if rows:
         execute_values(
             cur,
             """INSERT INTO event_type_distribution
                    (computed_at, event_type, event_count, percentage)
                VALUES %s""",
-            [(now, r.event_type, r.event_count, float(r.percentage))
-             for r in type_dist.itertuples()],
+            [(now, r.event_type, r.event_count, float(r.percentage)) for r in rows],
         )
-        log.info("Wrote %d rows to event_type_distribution", len(type_dist))
+        log.info("Wrote %d rows to event_type_distribution", len(rows))
 
     conn.commit()
     cur.close()
@@ -200,9 +212,20 @@ def main():
         log.warning("No events found in any topic — nothing to analyse.")
         sys.exit(0)
 
-    loc_counts, severity_trend, type_dist = run_analytics(events)
+    spark = (
+        SparkSession.builder
+        .master("local[*]")
+        .appName("EpidemicAnalytics-team09")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.ui.enabled", "false")
+        .getOrCreate()
+    )
+    spark.sparkContext.setLogLevel("WARN")
+
+    loc_counts, severity_trend, type_dist = run_analytics(spark, events)
     write_to_postgres(loc_counts, severity_trend, type_dist)
 
+    spark.stop()
     log.info("=== Phase 2 Analytics complete ===")
 
 
