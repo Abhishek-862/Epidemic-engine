@@ -101,11 +101,8 @@ def run_analytics(spark, events: list):
 
     df = spark.createDataFrame(records)
     df = (
-        df.withColumn(
-            "event_time",
-            F.to_timestamp(F.col("timestamp"), "yyyy-MM-dd'T'HH:mm:ssXXX"),
-        )
-        .filter(F.col("event_time").isNotNull())
+        df.withColumn("event_time", F.to_timestamp(F.col("timestamp")))
+          .filter(F.col("event_time").isNotNull())
     )
 
     total = df.count()
