@@ -1,0 +1,62 @@
+---
+# One-shot Job: produces 30 vaccination_record events to the raw Kafka topic
+# so that pipelinerun-16 (batch-size=200) can validate and route them.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed-vaccination-records
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: producer
+          image: python:3.11-slim
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              pip install kafka-python-ng --target=/tmp/pkgs --quiet
+              PYTHONPATH=/tmp/pkgs python3 - <<'PYEOF'
+              import sys, json, uuid
+              sys.path.insert(0, '/tmp/pkgs')
+              from datetime import datetime, timezone, timedelta
+              import random
+              from kafka import KafkaProducer
+
+              BOOTSTRAP = "kafka-team09.ds551-2026-spring-819f1f.svc.cluster.local:9092"
+              RAW_TOPIC  = "ds551-s26.team09.raw"
+              REGIONS    = ["Boston", "Cambridge", "Somerville", "Brookline", "Quincy"]
+              VAX_TYPES  = ["influenza", "covid_mrna"]
+
+              producer = KafkaProducer(
+                  bootstrap_servers=BOOTSTRAP,
+                  value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+              )
+
+              now   = datetime.now(timezone.utc)
+              count = 0
+              for i in range(30):
+                  region    = REGIONS[i % 5]
+                  vax_type  = VAX_TYPES[i % 2]
+                  dose_num  = (i % 3) + 1
+                  ts        = now - timedelta(minutes=random.randint(0, 240))
+                  event = {
+                      "event_id":        str(uuid.uuid4()),
+                      "event_type":      "vaccination_record",
+                      "schema_version":  2,
+                      "patient_id":      f"patient-vax-{i:03d}",
+                      "timestamp":       ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "region":          region,
+                      "vaccine_type":    vax_type,
+                      "dose_number":     dose_num,
+                      "administered_at": ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "team_id":         "team09",
+                  }
+                  producer.send(RAW_TOPIC, value=event)
+                  count += 1
+
+              producer.flush()
+              producer.close()
+              print(f"Done. {count} vaccination_record events sent to {RAW_TOPIC}")
+              PYEOF

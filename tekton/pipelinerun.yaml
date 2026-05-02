@@ -1,7 +1,7 @@
 apiVersion: tekton.dev/v1beta1
 kind: PipelineRun
 metadata:
-  name: epidemic-pipeline-run-15
+  name: epidemic-pipeline-run-16
 spec:
   pipelineRef:
     name: epidemic-pipeline
@@ -25,4 +25,4 @@ spec:
     - name: team-id
       value: "team09"
     - name: batch-size
-      value: "100"
+      value: "200"
