@@ -1,0 +1,2 @@
+kafka-python-ng>=2.0   # Kafka publishing (only needed when KAFKA_BOOTSTRAP is set)
+psycopg2-binary>=2.9   # PostgreSQL (only needed when PG_HOST is set)
