@@ -1,0 +1,498 @@
+---
+# Grafana — Team 09 Epidemic Engine (PostgreSQL: Phase 2 + 2.5; Phase 1 is Kafka-only)
+# Apply after postgres is up:  oc apply -f k8s/postgres.yaml
+#
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-admin-secret
+  labels:
+    app: grafana
+type: Opaque
+stringData:
+  admin-password: changeme-grafana-admin
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  labels:
+    app: grafana
+data:
+  datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Epidemic PostgreSQL
+        uid: epidemic-pg
+        type: postgres
+        access: proxy
+        url: postgres-service:5432
+        database: epidemic
+        user: epidemic
+        secureJsonData:
+          password: epidemic-pass-team09
+        jsonData:
+          sslmode: disable
+          postgresVersion: 1500
+          timescaledb: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-provisioning
+  labels:
+    app: grafana
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: epidemic
+        orgId: 1
+        folder: ""
+        type: file
+        disableDeletion: false
+        options:
+          path: /var/lib/grafana/dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-epidemic
+  labels:
+    app: grafana
+data:
+  epidemic-analytics.json: |
+    {
+      "annotations": {
+        "list": []
+      },
+      "description": "PostgreSQL slice of the Epidemic Engine: Phase 2 (Spark) and Phase 2.5 (forecast + anomalies). Phase 1 lives in Kafka and is not stored in this database.",
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 0,
+      "links": [],
+      "panels": [
+        {
+          "gridPos": {
+            "h": 5,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "id": 99,
+          "options": {
+            "code": {
+              "language": "plaintext",
+              "showLineNumbers": false,
+              "showMiniMap": false
+            },
+            "content": "### Epidemic Engine (Team 09) \u2014 project overview\n\n| Phase | What it is | In this dashboard |\n|-------|------------|-------------------|\n| **1** | Kafka: validate events, route to typed topics | Not in Postgres \u2014 inspect topics / Tekton or `docker/scripts/phase1_local.py` |\n| **2** | Spark `analytics.py` \u2192 analytic tables | **Section below** |\n| **2.5** | Seed hourly series, Prophet forecast, anomaly detection | **Bottom section** |\n\nData refreshes from the same `epidemic` database your Spark and Phase 2.5 jobs write to.",
+            "mode": "markdown"
+          },
+          "title": "Pipeline scope",
+          "type": "text"
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 5
+          },
+          "id": 101,
+          "panels": [],
+          "title": "Phase 2 \u2014 Spark \u2192 PostgreSQL",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "epidemic-pg"
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 0,
+            "y": 6
+          },
+          "id": 1,
+          "options": {
+            "showHeader": true,
+            "sortBy": [
+              {
+                "desc": true,
+                "displayName": "event_count"
+              }
+            ]
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "postgres",
+                "uid": "epidemic-pg"
+              },
+              "editorMode": "code",
+              "format": "table",
+              "rawSql": "SELECT location, event_count FROM event_count_by_location WHERE computed_at = (SELECT MAX(computed_at) FROM event_count_by_location) ORDER BY event_count DESC",
+              "refId": "A"
+            }
+          ],
+          "title": "Event count by location (latest Spark run)",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "epidemic-pg"
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 12,
+            "y": 6
+          },
+          "id": 2,
+          "options": {
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "postgres",
+                "uid": "epidemic-pg"
+              },
+              "editorMode": "code",
+              "format": "table",
+              "rawSql": "SELECT event_type, event_count, percentage FROM event_type_distribution WHERE computed_at = (SELECT MAX(computed_at) FROM event_type_distribution) ORDER BY event_count DESC",
+              "refId": "A"
+            }
+          ],
+          "title": "Event type mix (latest run)",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "epidemic-pg"
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 10,
+            "w": 24,
+            "x": 0,
+            "y": 15
+          },
+          "id": 3,
+          "options": {
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "postgres",
+                "uid": "epidemic-pg"
+              },
+              "editorMode": "code",
+              "format": "table",
+              "rawSql": "SELECT window_start, severity, event_type, event_count FROM severity_trend WHERE computed_at = (SELECT MAX(computed_at) FROM severity_trend) ORDER BY window_start ASC LIMIT 200",
+              "refId": "A"
+            }
+          ],
+          "title": "Severity trend (latest run, up to 200 rows)",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "epidemic-pg"
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 25
+          },
+          "id": 4,
+          "options": {
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "postgres",
+                "uid": "epidemic-pg"
+              },
+              "editorMode": "code",
+              "format": "table",
+              "rawSql": "SELECT region, vaccine_type, dose_number, record_count FROM vaccination_coverage WHERE computed_at = (SELECT MAX(computed_at) FROM vaccination_coverage) ORDER BY record_count DESC",
+              "refId": "A"
+            }
+          ],
+          "title": "Vaccination coverage (CO-2026-01, latest run)",
+          "type": "table"
+        },
+        {
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 34
+          },
+          "id": 102,
+          "panels": [],
+          "title": "Phase 2.5 \u2014 aggregates, forecast, anomalies",
+          "type": "row"
+        },
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "epidemic-pg"
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 35
+          },
+          "id": 5,
+          "options": {
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "postgres",
+                "uid": "epidemic-pg"
+              },
+              "editorMode": "code",
+              "format": "table",
+              "rawSql": "SELECT run_id, started_at, finished_at, status, model_name, locations_modeled, forecast_rows_written, LEFT(COALESCE(error_message, ''), 64) AS error_preview FROM forecast_model_runs ORDER BY started_at DESC LIMIT 20",
+              "refId": "A"
+            }
+          ],
+          "title": "Forecast model runs (recent)",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "epidemic-pg"
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 35
+          },
+          "id": 6,
+          "options": {
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "postgres",
+                "uid": "epidemic-pg"
+              },
+              "editorMode": "code",
+              "format": "table",
+              "rawSql": "SELECT location, target_window_start, yhat, yhat_lower, yhat_upper, model_name FROM admission_forecast WHERE forecast_made_at = (SELECT MAX(forecast_made_at) FROM admission_forecast) ORDER BY location, target_window_start LIMIT 120",
+              "refId": "A"
+            }
+          ],
+          "title": "Admission forecast (latest run)",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "epidemic-pg"
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 24,
+            "x": 0,
+            "y": 43
+          },
+          "id": 7,
+          "options": {
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "postgres",
+                "uid": "epidemic-pg"
+              },
+              "editorMode": "code",
+              "format": "table",
+              "rawSql": "SELECT location, target_window_start, actual, yhat, yhat_lower, yhat_upper, residual, severity FROM forecast_anomalies WHERE detected_at = (SELECT MAX(detected_at) FROM forecast_anomalies) ORDER BY severity DESC, ABS(residual) DESC",
+              "refId": "A"
+            }
+          ],
+          "title": "Forecast anomalies (latest detection batch)",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "epidemic-pg"
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 52
+          },
+          "id": 8,
+          "options": {
+            "showHeader": true
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "postgres",
+                "uid": "epidemic-pg"
+              },
+              "editorMode": "code",
+              "format": "table",
+              "rawSql": "SELECT window_start, location, admission_count FROM hourly_admissions_by_location ORDER BY window_start DESC, location LIMIT 100",
+              "refId": "A"
+            }
+          ],
+          "title": "Hourly admissions by location (recent rows, POC seed)",
+          "type": "table"
+        }
+      ],
+      "refresh": "30s",
+      "schemaVersion": 39,
+      "tags": [
+        "epidemic-engine",
+        "team09",
+        "ds551"
+      ],
+      "templating": {
+        "list": []
+      },
+      "time": {
+        "from": "now-7d",
+        "to": "now"
+      },
+      "timepicker": {},
+      "timezone": "utc",
+      "title": "Epidemic Engine",
+      "uid": "epidemic-analytics-09",
+      "version": 2
+    }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  labels:
+    app: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.3.0
+          ports:
+            - containerPort: 3000
+              name: http
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              value: admin
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin-secret
+                  key: admin-password
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "false"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          volumeMounts:
+            - name: grafana-datasources
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: grafana-dashboard-provisioning
+              mountPath: /etc/grafana/provisioning/dashboards
+            - name: grafana-dashboards
+              mountPath: /var/lib/grafana/dashboards
+      volumes:
+        - name: grafana-datasources
+          configMap:
+            name: grafana-datasources
+        - name: grafana-dashboard-provisioning
+          configMap:
+            name: grafana-dashboard-provisioning
+        - name: grafana-dashboards
+          configMap:
+            name: grafana-dashboard-epidemic
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana-service
+  labels:
+    app: grafana
+spec:
+  selector:
+    app: grafana
+  ports:
+    - port: 3000
+      targetPort: 3000
+      name: http
+

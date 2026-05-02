@@ -1,0 +1,204 @@
+# Local full stack: Phase 1 (Kafka validate+route) → Phase 2 (Spark→Postgres) → Phase 2.5 (seed/forecast/anomaly)
+#
+# From repository root (recommended — waits for Phase 2.5):
+#   bash docker/run.sh
+#
+# Or detached manually (do NOT use --abort-on-container-exit: the first
+# finished init job would stop the whole stack):
+#   docker compose -f docker/compose.yml up --build -d
+#   docker compose -f docker/compose.yml wait phase25-poc   # Compose v2.29+
+#   docker compose -f docker/compose.yml logs -f phase25-poc
+#
+# First run downloads images (~2–4 GB). Spark needs several minutes.
+# Tear down (removes Kafka/ZK volumes + Postgres data):
+#   docker compose -f docker/compose.yml down -v
+#
+name: epidemic-engine-local
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    hostname: kafka
+    depends_on:
+      zookeeper:
+        condition: service_started
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server kafka:29092 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 40s
+
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: epidemic
+      POSTGRES_USER: epidemic
+      POSTGRES_PASSWORD: epidemic-pass-team09
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata-local:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U epidemic -d epidemic"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  init-topics:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic ds551-s26.team09.raw --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic ds551-s26.team09.validated --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic ds551-s26.team09.symptom_reports --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic ds551-s26.team09.clinic_visits --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic ds551-s26.team09.hospital_admissions --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic ds551-s26.team09.vaccination_records --partitions 1 --replication-factor 1
+        echo "init-topics: OK"
+    restart: "no"
+
+  init-schema:
+    image: postgres:15
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: epidemic-pass-team09
+    volumes:
+      - ../spark/schema.sql:/schema.sql:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        psql -h postgres -U epidemic -d epidemic -f /schema.sql
+        echo "init-schema: OK"
+    restart: "no"
+
+  seed-raw:
+    image: python:3.11-slim
+    depends_on:
+      init-topics:
+        condition: service_completed_successfully
+      init-schema:
+        condition: service_completed_successfully
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+    environment:
+      KAFKA_BOOTSTRAP: kafka:29092
+      TEAM_ID: team09
+      SEED_RAW_COUNT: "120"
+    command: >
+      bash -c "pip install --no-cache-dir -q kafka-python-ng &&
+               python docker/scripts/seed_raw_kafka.py"
+    restart: "no"
+
+  phase1:
+    image: python:3.11-slim
+    depends_on:
+      seed-raw:
+        condition: service_completed_successfully
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+    environment:
+      KAFKA_BOOTSTRAP: kafka:29092
+      TEAM_ID: team09
+      BATCH_SIZE: "200"
+    command: >
+      bash -c "pip install --no-cache-dir -q kafka-python-ng &&
+               python docker/scripts/phase1_local.py"
+    restart: "no"
+
+  spark-analytics:
+    image: apache/spark:3.5.0
+    user: root
+    depends_on:
+      phase1:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+    environment:
+      KAFKA_BOOTSTRAP: kafka:29092
+      TEAM_ID: team09
+      BATCH_SIZE: "300"
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DB: epidemic
+      PG_USER: epidemic
+      PG_PASSWORD: epidemic-pass-team09
+    command:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        pip3 install --no-cache-dir -q kafka-python-ng psycopg2-binary
+        export PYSPARK_PYTHON=python3
+        export SPARK_HOME=/opt/spark
+        PY4J_ZIP=$$(ls $$SPARK_HOME/python/lib/py4j-*-src.zip 2>/dev/null | head -1)
+        export PYTHONPATH=$$SPARK_HOME/python:$$PY4J_ZIP
+        cd /workspace && python3 spark/analytics.py
+    restart: "no"
+
+  phase25-poc:
+    image: python:3.11-slim
+    user: root
+    depends_on:
+      spark-analytics:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DB: epidemic
+      PG_USER: epidemic
+      PG_PASSWORD: epidemic-pass-team09
+    command:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        pip install --no-cache-dir -r phase25/requirements.txt
+        python phase25/seed.py
+        python phase25/feature1-forecast/forecast.py
+        python phase25/feature2-anomaly/anomaly.py
+        echo "phase25-poc: OK"
+    restart: "no"
+
+volumes:
+  pgdata-local:
