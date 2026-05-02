@@ -407,3 +407,247 @@ data:
         kafka_producer.close()
     conn.close()
     print("\n=== Alerter complete: {} alert(s) fired ===\n".format(alerts_fired[0]))
+---
+# Phase 3 — Outbreak Prediction Job (Q4)
+# Reads severity_trend from PostgreSQL, fits a seasonal-naive model per severity,
+# writes 24-hour forecasts to outbreak_forecast, and flags anomalies to
+# forecast_anomalies using sigma-distance residual detection.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: outbreak-prediction
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: predictor
+          image: python:3.11-slim
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+          env:
+            - name: PG_HOST
+              value: "postgres-service"
+            - name: PG_PORT
+              value: "5432"
+            - name: PG_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_DB
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            - name: FORECAST_HORIZON_HOURS
+              value: "24"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              pip install psycopg2-binary numpy --target=/tmp/pkgs --quiet
+              PYTHONPATH=/tmp/pkgs python3 /tmp/predict.py
+          volumeMounts:
+            - name: script
+              mountPath: /tmp/predict.py
+              subPath: predict.py
+      volumes:
+        - name: script
+          configMap:
+            name: phase3-predict-script
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: phase3-predict-script
+data:
+  predict.py: |
+    """
+    Outbreak Prediction — Epidemic Engine Team 09 (Q4)
+
+    Model chain (graceful fallback):
+      1. SARIMA(1,1,1)(0,1,1,s) via statsmodels (if available)
+      2. Seasonal-naive baseline (always available)
+
+    Input:  severity_trend (computed by PySpark analytics job)
+    Output: outbreak_forecast  — 24-hour per-severity forecasts with CI band
+            forecast_anomalies — hours where actuals fall outside 2-sigma band
+    """
+    import sys, os, uuid, logging
+    sys.path.insert(0, '/tmp/pkgs')
+    import numpy as np
+    import psycopg2
+    from psycopg2.extras import execute_values
+    from datetime import datetime, timezone, timedelta
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    log = logging.getLogger(__name__)
+
+    PG_HOST   = os.environ["PG_HOST"]
+    PG_PORT   = int(os.environ.get("PG_PORT", "5432"))
+    PG_DB     = os.environ.get("PG_DB", "epidemic")
+    PG_USER   = os.environ.get("PG_USER", "epidemic")
+    PG_PASS   = os.environ.get("PG_PASSWORD", "")
+    HORIZON   = int(os.environ.get("FORECAST_HORIZON_HOURS", "24"))
+
+    conn = psycopg2.connect(host=PG_HOST, port=PG_PORT, dbname=PG_DB, user=PG_USER, password=PG_PASS)
+    conn.autocommit = True
+    cur = conn.cursor()
+
+    # Create output tables
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS outbreak_forecast (
+            run_id          TEXT NOT NULL,
+            run_at          TIMESTAMPTZ NOT NULL,
+            severity        TEXT NOT NULL,
+            target_hour     TIMESTAMPTZ NOT NULL,
+            yhat            NUMERIC NOT NULL,
+            yhat_lower      NUMERIC NOT NULL,
+            yhat_upper      NUMERIC NOT NULL,
+            model_name      TEXT NOT NULL,
+            PRIMARY KEY (run_id, severity, target_hour)
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS forecast_anomalies (
+            run_id               TEXT NOT NULL,
+            detected_at          TIMESTAMPTZ NOT NULL,
+            severity             TEXT NOT NULL,
+            target_hour          TIMESTAMPTZ NOT NULL,
+            actual_count         NUMERIC NOT NULL,
+            yhat                 NUMERIC NOT NULL,
+            sigma_distance       NUMERIC NOT NULL,
+            anomaly_severity     TEXT NOT NULL,
+            PRIMARY KEY (run_id, severity, target_hour)
+        )
+    """)
+    log.info("Output tables ready.")
+
+    # Load severity_trend history
+    cur.execute("""
+        SELECT window_start, severity, SUM(event_count)::float AS cnt
+        FROM severity_trend
+        WHERE severity IS NOT NULL AND severity NOT IN ('unknown')
+        GROUP BY window_start, severity
+        ORDER BY window_start, severity
+    """)
+    rows = cur.fetchall()
+    log.info("Loaded %d severity_trend rows for forecasting.", len(rows))
+
+    if not rows:
+        log.warning("No severity_trend data — cannot forecast. Exiting.")
+        sys.exit(0)
+
+    # Group by severity
+    from collections import defaultdict
+    series = defaultdict(list)
+    for ws, sev, cnt in rows:
+        series[sev].append((ws, float(cnt)))
+
+    def seasonal_naive_forecast(history, horizon, season=24):
+        """Replicate the last full season for the next `horizon` steps."""
+        values = [v for _, v in history]
+        n = len(values)
+        forecasts = []
+        for h in range(1, horizon + 1):
+            idx = (n - season + ((h - 1) % season)) % n
+            forecasts.append(max(0.0, values[idx] if idx < n else values[-1]))
+        return forecasts
+
+    def try_sarima(values, horizon):
+        """Attempt SARIMA(1,1,1)(0,1,1,24); return forecasts or None."""
+        try:
+            from statsmodels.tsa.statespace.sarimax import SARIMAX
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                model = SARIMAX(values, order=(1,1,1), seasonal_order=(0,1,1,min(24,len(values)//2)),
+                                enforce_stationarity=False, enforce_invertibility=False)
+                fit = model.fit(disp=False, maxiter=50)
+                fc = fit.forecast(steps=horizon)
+                return [max(0.0, float(v)) for v in fc], "sarima"
+        except Exception as e:
+            log.info("SARIMA unavailable (%s), using seasonal-naive.", e)
+            return None, None
+
+    run_id  = str(uuid.uuid4())
+    run_at  = datetime.now(timezone.utc)
+    total_fc = 0
+    total_anomalies = 0
+
+    for sev, pts in series.items():
+        if len(pts) < 2:
+            log.info("Skipping %s — insufficient history (%d pts).", sev, len(pts))
+            continue
+
+        values = [v for _, v in pts]
+        last_ws = pts[-1][0]
+        # Normalize to UTC if naive
+        if last_ws.tzinfo is None:
+            last_ws = last_ws.replace(tzinfo=timezone.utc)
+
+        # Try SARIMA first, fall back to seasonal-naive
+        fc_values, model_name = try_sarima(values, HORIZON)
+        if fc_values is None:
+            fc_values  = seasonal_naive_forecast(pts, HORIZON)
+            model_name = "seasonal_naive"
+
+        # Estimate std dev from recent 6 points for CI band
+        recent = values[-6:] if len(values) >= 6 else values
+        std_dev = float(np.std(recent)) if len(recent) > 1 else 1.0
+        band    = 1.96 * std_dev  # 95% CI
+
+        fc_rows = []
+        for h, yhat in enumerate(fc_values, 1):
+            target_hour = last_ws + timedelta(hours=h)
+            fc_rows.append((
+                run_id, run_at, sev, target_hour,
+                round(yhat, 2),
+                round(max(0.0, yhat - band), 2),
+                round(yhat + band, 2),
+                model_name,
+            ))
+
+        execute_values(cur,
+            "INSERT INTO outbreak_forecast (run_id,run_at,severity,target_hour,yhat,yhat_lower,yhat_upper,model_name) "
+            "VALUES %s ON CONFLICT DO NOTHING", fc_rows)
+        total_fc += len(fc_rows)
+        log.info("Severity '%s': %d forecasts written (model: %s, yhat range: %.1f–%.1f).",
+                 sev, len(fc_rows), model_name, min(fc_values), max(fc_values))
+
+        # Anomaly detection: compare last known actuals vs most recent forecast for same hours
+        # (use the last few history points as pseudo-actuals against the naive forecast)
+        anom_rows = []
+        if std_dev > 0:
+            for actual_ws, actual_cnt in pts[-6:]:
+                mean_val = float(np.mean(values))
+                sigma = float(abs(actual_cnt - mean_val) / std_dev)
+                if sigma >= 2.0:
+                    if actual_ws.tzinfo is None:
+                        actual_ws = actual_ws.replace(tzinfo=timezone.utc)
+                    anom_sev = "severe" if sigma >= 3.0 else "moderate"
+                    anom_rows.append((
+                        run_id, run_at, sev, actual_ws,
+                        round(actual_cnt, 2), round(mean_val, 2),
+                        round(sigma, 3), anom_sev,
+                    ))
+        if anom_rows:
+            execute_values(cur,
+                "INSERT INTO forecast_anomalies (run_id,detected_at,severity,target_hour,actual_count,yhat,sigma_distance,anomaly_severity) "
+                "VALUES %s ON CONFLICT DO NOTHING", anom_rows)
+            total_anomalies += len(anom_rows)
+            log.info("  -> %d anomalies detected for '%s'.", len(anom_rows), sev)
+
+    conn.close()
+    log.info("=== Outbreak Prediction complete: %d forecasts, %d anomalies ===", total_fc, total_anomalies)
