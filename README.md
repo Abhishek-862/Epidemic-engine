@@ -4,13 +4,17 @@
 
 ---
 
-## Project Overview
+## Project overview
 
-The Epidemic Engine is a cloud-native data platform that processes synthetic epidemiological events in real time. Raw events are ingested from Kafka, validated for schema correctness, enriched with metadata, and routed to typed output topics based on event type. The platform is built on Apache Kafka, Tekton Pipelines, and OpenShift.
+The Epidemic Engine is a cloud-native data platform that processes synthetic
+epidemiological events. Raw events land in Kafka, are validated and enriched by
+a Tekton pipeline (Phase 1), aggregated by a Spark batch job (Phase 2), stored
+in PostgreSQL, and extended with Phase 2.5/3 quality and visualization
+artifacts.
 
 ---
 
-## Team Members
+## Team members
 
 - Abdul Majid — Pipeline implementation, Kafka integration
 - Jiasong Huang — Validation logic, testing
@@ -19,9 +23,7 @@ The Epidemic Engine is a cloud-native data platform that processes synthetic epi
 
 ---
 
-## Architecture
-
-Raw events flow from the event generator into Kafka, where a Tekton pipeline picks them up, validates their schema, enriches them with team metadata, and routes them to three typed topics.
+## Architecture (high level)
 
 ```
 Event Generator
@@ -30,107 +32,123 @@ Event Generator
 ds551-s26.team09.raw   (Kafka)
       |
       v
-[validate-events Task]  — drops invalid events
+[validate-events]  -->  ds551-s26.team09.validated
       |
       v
-ds551-s26.team09.validated  (Kafka)
+[route-and-enrich]  -->  ds551-s26.team09.symptom_reports
+                      |  ds551-s26.team09.clinic_visits
+                      |  ds551-s26.team09.hospital_admissions
+                      |  ds551-s26.team09.vaccination_records   (CO-2026-01)
       |
       v
-[route-and-enrich Task]  — adds team_id, processing_timestamp, event_source
+[Spark batch Job]  -->  PostgreSQL (analytics + vaccination_coverage)
       |
-      +---> ds551-s26.team09.symptom_reports  ─┐
-      +---> ds551-s26.team09.clinic_visits    ─┼─► [Spark Job] ─► TimescaleDB
-      +---> ds551-s26.team09.hospital_admissions ─┘
+      v
+Phase 3:  notebooks/  ·  data_quality/monitor.py  ·  docs/architecture.md
 ```
 
-See `docs/architecture.md` for detailed architecture documentation.
+See **`docs/architecture.md`** for the authoritative diagram, topic names,
+table schemas, and **Change Order CO-2026-01** (`vaccination_record`) handling.
 
 ---
 
-## Quick Start
+## Quick start
 
-Use `INSTRUCTIONS.md` as the course-staff requirements document.
+Course requirements live in **`INSTRUCTIONS.md`** (do not edit). Change order
+for the new event type: **`CHANGE-ORDER-CO-2026-01.md`**.
 
-### Current Active Scope
-
-- Architecture Plan
-- Phase 1 — Tekton Pipeline
-
-### Phase 1 Deployment
+### Phase 1 — Tekton
 
 ```bash
-oc apply -f tekton/tasks.yaml -n ds551-2026-spring-819f1f
-oc apply -f tekton/pipeline.yaml -n ds551-2026-spring-819f1f
-oc apply -f tekton/pipelinerun.yaml -n ds551-2026-spring-819f1f
-oc get pipelinerun -n ds551-2026-spring-819f1f
+oc apply -f tekton/tasks.yaml -n <your-namespace>
+oc apply -f tekton/pipeline.yaml -n <your-namespace>
+oc apply -f tekton/pipelinerun.yaml -n <your-namespace>
+oc get pipelinerun -n <your-namespace>
 ```
 
-### Verification
+Details: **`tekton/README.md`**.
+
+### Phase 2 — Spark + PostgreSQL
 
 ```bash
-oc get taskrun -n ds551-2026-spring-819f1f
-oc logs -n ds551-2026-spring-819f1f <validate-events-pod> | grep "Done"
-oc logs -n ds551-2026-spring-819f1f <route-and-enrich-pod> | grep "Done"
+oc apply -f k8s/postgres.yaml -n <your-namespace>
+oc apply -f k8s/spark-job.yaml -n <your-namespace>
 ```
+
+Details: **`spark/README.md`**.
+
+### Phase 3 evidence (Gradescope)
+
+| Deliverable | Where to look |
+|-------------|----------------|
+| Mandatory notebook (Category C) | **`notebooks/analysis.ipynb`** · **`notebooks/README.md`** |
+| Data quality monitoring (Category D) | **`data_quality/monitor.py`** · **`data_quality/README.md`** |
+| Final architecture text (Q9) | **`docs/architecture.md`** |
+| Change order Q10 | Validator + routing in **`tekton/tasks.yaml`**; Spark in **`spark/analytics.py`**; doc section in **`docs/architecture.md`** |
+
+### Phase 2.5 (optional extension)
+
+Local POC and design docs: **`phase25/`** · **`PHASE25-INSTRUCTIONS.md`**.
 
 ---
 
-## Repository Structure
+## Repository structure
 
 ```text
-├── README.md
-├── INSTRUCTIONS.md
-├── docs/
-│   ├── architecture.md
-│   ├── genai-usage.md
-│   ├── kafka-tips.md
-│   ├── spark-tips.md
-│   └── tekton-tips.md
-├── tekton/
-│   ├── tasks.yaml
-│   ├── pipeline.yaml
-│   ├── pipelinerun.yaml
-│   └── README.md
-├── spark/
-│   └── [used in Phase 2]
-└── k8s/
-    └── [used in later phases]
+├── CHANGE-ORDER-CO-2026-01.md   # vaccination_record change order
+├── INSTRUCTIONS.md              # course staff (read-only)
+├── README.md                    # this file
+├── data_quality/                # Phase 3 Category D monitor
+├── docs/                        # architecture, tips, genai log
+├── k8s/                         # postgres + spark job manifests
+├── notebooks/                   # Phase 3 Category C Jupyter
+├── phase25/                     # Phase 2.5 POCs (forecast, anomaly, etc.)
+├── spark/                       # PySpark analytics + schema
+└── tekton/                      # Phase 1 pipeline
 ```
 
 ---
 
-## Phase Status
+## Phase status (working checklist)
 
-### Architecture Plan ✅
+### Architecture plan
+
 - [x] Database choice documented
 - [x] Planned analytics described
 - [x] Team roles assigned
 
-### Phase 1: Tekton Pipeline ✅
-- [x] `validate-events` task implemented
-- [x] `route-and-enrich` task implemented
-- [x] Pipeline runs successfully
-- [x] Typed topics receiving events
-- [x] `tekton/README.md` complete
+### Phase 1: Tekton pipeline
 
-### Phase 2: Spark Analytics ✅
-- [x] TimescaleDB deployed via `k8s/postgres.yaml`
-- [x] PySpark analytics job implemented in `spark/analytics.py`
-- [x] Analytic 1: Event Count by Location
-- [x] Analytic 2: Severity Trend Over Time (1-hour windows)
-- [x] Analytic 3: Event Type Distribution
-- [x] Results written to TimescaleDB via `k8s/spark-job.yaml`
-- [x] `spark/README.md` complete
+- [x] `validate-events` and `route-and-enrich` tasks
+- [x] `vaccination_record` path (Change Order CO-2026-01)
+- [x] `tekton/README.md`
+
+### Phase 2: Spark analytics
+
+- [x] PostgreSQL deployment (`k8s/postgres.yaml`)
+- [x] PySpark job (`spark/analytics.py`, `k8s/spark-job.yaml`)
+- [x] Analytics 1–3 + vaccination coverage (Analytic 4)
+- [x] `spark/README.md`
+
+### Phase 3 (integration + rubric)
+
+- [ ] End-to-end cluster evidence (Gradescope Q2) — screenshots / `oc` output
+- [x] Mandatory visualization — `notebooks/analysis.ipynb`
+- [x] Data quality monitoring — `data_quality/monitor.py`
+- [ ] Video presentation link (Q8)
+- [x] Architecture doc maintained — `docs/architecture.md`
 
 ---
 
-## Documentation
+## Documentation index
 
-- **Requirements:** `INSTRUCTIONS.md`
-- **Architecture:** `docs/architecture.md`
-- **GenAI Usage:** `docs/genai-usage.md`
-- **Kafka Tips:** `docs/kafka-tips.md`
-- **Spark Tips:** `docs/spark-tips.md`
-- **Tekton Tips:** `docs/tekton-tips.md`
-- **Phase 1 Pipeline Notes:** `tekton/README.md`
-- **Phase 2 Analytics Notes:** `spark/README.md`
+| Doc | Purpose |
+|-----|---------|
+| `INSTRUCTIONS.md` | Staff requirements |
+| `docs/architecture.md` | Full system + CO-2026-01 |
+| `docs/genai-usage.md` | AI assistance disclosure |
+| `tekton/README.md` | Phase 1 deploy & verify |
+| `spark/README.md` | Phase 2 deploy & verify |
+| `PHASE25-INSTRUCTIONS.md` | Phase 2.5 assignment |
+| `data_quality/README.md` | How to run the quality monitor |
+| `notebooks/README.md` | How to run Jupyter visualizations |

@@ -3,9 +3,10 @@
 Epidemic Engine — Data Quality Monitor (Team 09)
 DS-551 Phase 3 · Category D: Data Quality Monitoring
 
-Runs 9 quality checks across the 4 analytics tables written by the Phase 2
-Spark job. Extends the Phase 2.5 freshness-monitor and idempotent-writer POCs
-into a unified, production-oriented quality gate.
+Runs 18 quality checks across the 4 analytics tables plus a cross-table
+idempotency check on ``job_runs``, all written or implied by the Phase 2
+Spark job path. Extends the Phase 2.5 freshness-monitor and idempotent-writer
+POCs into a unified quality gate for Gradescope Category D evidence.
 
 Checks
 ------

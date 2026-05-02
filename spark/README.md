@@ -3,13 +3,16 @@
 ## Overview
 
 Phase 2 adds a batch analytics layer on top of the Phase 1 pipeline. A
-Kubernetes Job reads enriched events from the three typed Kafka topics, runs
-three pandas aggregations, and writes the results to a PostgreSQL database.
+Kubernetes Job (``apache/spark:3.5.0``) uses **PySpark** in ``local[*]`` mode,
+reads enriched events from **four** typed Kafka topics (including
+``vaccination_records`` per Change Order CO-2026-01), runs four aggregations,
+and writes results to **PostgreSQL**.
 
 ```
-ds551-s26.team09.symptom_reports    ─┐
-ds551-s26.team09.clinic_visits      ─┼─► [Kubernetes Job: pandas analytics] ─► PostgreSQL
-ds551-s26.team09.hospital_admissions ─┘
+ds551-s26.team09.symptom_reports      ─┐
+ds551-s26.team09.clinic_visits        ─┼─► [Kubernetes Job: PySpark batch] ─► PostgreSQL
+ds551-s26.team09.hospital_admissions  ─┤
+ds551-s26.team09.vaccination_records  ─┘
 ```
 
 ---
@@ -31,33 +34,35 @@ Counts events per `event_type` and computes each type's percentage of the
 total. Monitors epidemic progression — a shift from `symptom_report` toward
 `hospital_admission` indicates increasing severity across the population.
 
+### 4. Vaccination Coverage (`vaccination_coverage`) — CO-2026-01
+Reads ``vaccination_records`` (different JSON schema: ``region``,
+``vaccine_type``, ``dose_number``) and aggregates coverage for dashboards and
+data-quality checks.
+
 ---
 
 ## File Structure
 
 ```
 spark/
-├── analytics.py        — reference analytics script (pandas)
-├── produce_events.py   — seeds typed topics when solution.raw is empty
-├── schema.sql          — PostgreSQL DDL for the 3 analytics tables
+├── analytics.py        — PySpark batch job (also mirrored inline in k8s/spark-job.yaml)
+├── produce_events.py   — seeds typed topics when raw topics are empty
+├── schema.sql          — PostgreSQL DDL (analytics tables + vaccination_coverage)
 └── README.md           — this file
 
 k8s/
 ├── postgres.yaml       — PostgreSQL Deployment + Service + Secret + PVC
-└── spark-job.yaml      — Kubernetes Job (self-contained, inline script)
+└── spark-job.yaml      — Kubernetes Job (Spark image + inline Python)
 ```
 
 ---
 
 ## Design Decisions
 
-**pandas over PySpark**
-OpenShift runs containers as a random non-root UID, which blocks `apt-get`
-at runtime (permission denied on apt lock files). PySpark requires Java, and
-Java cannot be installed via `apt-get` in this environment. pandas provides
-identical aggregation results (groupby, time windowing, percentage
-calculation) without requiring the JVM. The analytics logic and output are
-the same.
+**PySpark in the Spark container image**
+The cluster Job uses ``apache/spark:3.5.0``, which bundles the JVM and PySpark.
+Ingestion from Kafka uses ``kafka-python-ng`` inside the same pod so no
+separate Spark–Kafka connector assembly is required for this batch window.
 
 **Batch, not Structured Streaming**
 We read a fixed batch (up to 500 events per topic) rather than using Spark
@@ -138,12 +143,13 @@ oc apply -f k8s/spark-job.yaml -n ds551-2026-spring-819f1f
 oc logs -l job-name=epidemic-analytics-job -f -n ds551-2026-spring-819f1f
 ```
 
-Successful output ends with:
+Successful output ends with log lines similar to:
 
 ```
-INFO Wrote 5 rows to event_count_by_location
-INFO Wrote 21 rows to severity_trend
-INFO Wrote 3 rows to event_type_distribution
+INFO Wrote … rows to event_count_by_location
+INFO Wrote … rows to severity_trend
+INFO Wrote … rows to event_type_distribution
+INFO Wrote … rows to vaccination_coverage
 INFO === Phase 2 Analytics complete ===
 ```
 
@@ -169,6 +175,10 @@ oc exec <postgres-pod> -- psql -U epidemic -d epidemic \
 # Analytic 3 — event type distribution
 oc exec <postgres-pod> -- psql -U epidemic -d epidemic \
   -c "SELECT event_type, event_count, percentage FROM event_type_distribution;"
+
+# Analytic 4 — vaccination coverage (Change Order CO-2026-01)
+oc exec <postgres-pod> -- psql -U epidemic -d epidemic \
+  -c "SELECT region, vaccine_type, dose_number, record_count FROM vaccination_coverage ORDER BY computed_at DESC LIMIT 20;"
 ```
 
 ### Re-running the job
@@ -226,6 +236,6 @@ oc apply  -f k8s/spark-job.yaml      -n ds551-2026-spring-819f1f
 |-----------|----------|
 | `timescale/timescaledb` image could not be pulled | Switched to `postgres:15` (Docker Hub, same registry used in Phase 1) |
 | PostgreSQL crashed with `lost+found` error on PVC mount | Set `PGDATA=/var/lib/postgresql/data/pgdata` so PostgreSQL initializes into a subdirectory, not the PVC root |
-| `apt-get` blocked by OpenShift non-root SCC (Java install failed) | Replaced PySpark with pandas — identical aggregations, no Java required |
+| Early prototype considered pandas-only | Production path standardized on PySpark in the upstream Spark image for parity with course Spark requirements |
 | Namespace PVC quota at 2/2 | Scaled down `mysql` StatefulSet to 0, deleted `mysql-data-pvc` to free one slot |
 | `solution.raw` topic empty (event generator paused, 7-day retention expired) | Used a temporary `oc run` pod to run `produce_events.py` and seed 150 enriched events directly into the typed topics |
