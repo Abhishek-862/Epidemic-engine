@@ -1,0 +1,409 @@
+---
+# Phase 3 — Data Quality Monitor Job (Q6)
+# Reads all 4 analytics tables from PostgreSQL, runs 18 checks, exits 0 if healthy.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: data-quality-monitor
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: monitor
+          image: python:3.11-slim
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          env:
+            - name: PG_HOST
+              value: "postgres-service"
+            - name: PG_PORT
+              value: "5432"
+            - name: PG_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_DB
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            - name: STALE_AFTER_MINUTES
+              value: "1440"
+            - name: MIN_LOCATIONS
+              value: "3"
+            - name: MAX_DOSE_NUMBER
+              value: "4"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              pip install psycopg2-binary --target=/tmp/pkgs --quiet
+              PYTHONPATH=/tmp/pkgs python3 /tmp/monitor.py
+          volumeMounts:
+            - name: script
+              mountPath: /tmp/monitor.py
+              subPath: monitor.py
+      volumes:
+        - name: script
+          configMap:
+            name: phase3-monitor-script
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: phase3-monitor-script
+data:
+  monitor.py: |
+    import sys, os
+    sys.path.insert(0, '/tmp/pkgs')
+    import psycopg2
+    from datetime import datetime, timedelta, timezone
+
+    STALE_AFTER_MINUTES  = int(os.environ.get("STALE_AFTER_MINUTES", "1440"))
+    MIN_LOCATIONS        = int(os.environ.get("MIN_LOCATIONS", "3"))
+    EXPECTED_SEVERITIES  = {"mild", "moderate", "severe"}
+    EXPECTED_EVENT_TYPES = {"symptom_report", "clinic_visit", "hospital_admission"}
+    MAX_DOSE_NUMBER      = int(os.environ.get("MAX_DOSE_NUMBER", "4"))
+    PCT_SUM_TOLERANCE    = 1.0
+
+    conn = psycopg2.connect(
+        host=os.environ["PG_HOST"], port=int(os.environ.get("PG_PORT", "5432")),
+        dbname=os.environ.get("PG_DB", "epidemic"),
+        user=os.environ.get("PG_USER", "epidemic"),
+        password=os.environ.get("PG_PASSWORD", ""),
+    )
+
+    def qs(sql, *params):
+        cur = conn.cursor(); cur.execute(sql, params); return cur.fetchall()
+
+    def scalar(sql, *params):
+        rows = qs(sql, *params); return rows[0][0] if rows else None
+
+    def latest_ts(table):
+        return scalar("SELECT MAX(computed_at) FROM " + table)
+
+    def parse_ts(raw):
+        if raw is None: return None
+        if isinstance(raw, str):
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+
+    results = []
+
+    def check(table, name, passed, detail):
+        results.append({"table": table, "name": name, "passed": bool(passed), "detail": detail})
+
+    def freshness(table):
+        raw = latest_ts(table)
+        if raw is None:
+            check(table, "freshness", False, "no rows"); return
+        age = (datetime.now(timezone.utc) - parse_ts(raw)).total_seconds() / 60.0
+        check(table, "freshness", age < STALE_AFTER_MINUTES,
+              "data is {:.1f} min old (threshold: {} min)".format(age, STALE_AFTER_MINUTES))
+
+    def row_count(table):
+        ts = latest_ts(table)
+        if ts is None:
+            check(table, "row_count", False, "no rows"); return
+        cnt = int(scalar("SELECT COUNT(*) FROM " + table + " WHERE computed_at = %s", ts) or 0)
+        check(table, "row_count", cnt > 0, "{} rows from latest run".format(cnt))
+
+    def non_negative(table, col):
+        ts = latest_ts(table)
+        neg = int(scalar("SELECT COUNT(*) FROM " + table + " WHERE computed_at = %s AND " + col + " < 0", ts) or 0) if ts else 1
+        check(table, "non_negative", neg == 0,
+              "all {} >= 0".format(col) if neg == 0 else "{} negative values".format(neg))
+
+    # event_count_by_location
+    freshness("event_count_by_location"); row_count("event_count_by_location")
+    non_negative("event_count_by_location", "event_count")
+    ts = latest_ts("event_count_by_location")
+    cnt = int(scalar("SELECT COUNT(DISTINCT location) FROM event_count_by_location WHERE computed_at = %s", ts) or 0) if ts else 0
+    check("event_count_by_location", "location_coverage", cnt >= MIN_LOCATIONS,
+          "{} distinct locations (min: {})".format(cnt, MIN_LOCATIONS))
+
+    # severity_trend
+    freshness("severity_trend"); row_count("severity_trend")
+    non_negative("severity_trend", "event_count")
+    ts = latest_ts("severity_trend")
+    rows = qs("SELECT DISTINCT severity FROM severity_trend WHERE computed_at = %s", ts) if ts else []
+    found = {r[0] for r in rows if r[0]}; missing = EXPECTED_SEVERITIES - found
+    check("severity_trend", "severity_coverage", len(missing) == 0,
+          "found: {}".format(", ".join(sorted(found))) + (" | missing: {}".format(", ".join(sorted(missing))) if missing else ""))
+
+    # event_type_distribution
+    freshness("event_type_distribution"); row_count("event_type_distribution")
+    non_negative("event_type_distribution", "event_count")
+    ts = latest_ts("event_type_distribution")
+    rows = qs("SELECT DISTINCT event_type FROM event_type_distribution WHERE computed_at = %s", ts) if ts else []
+    found = {r[0] for r in rows}; missing = EXPECTED_EVENT_TYPES - found
+    check("event_type_distribution", "completeness", len(missing) == 0,
+          "all {} types present".format(len(EXPECTED_EVENT_TYPES)) if not missing else "missing: {}".format(", ".join(sorted(missing))))
+    total_pct = float(scalar("SELECT SUM(percentage) FROM event_type_distribution WHERE computed_at = %s", ts) or 0) if ts else 0.0
+    check("event_type_distribution", "pct_sum", abs(total_pct - 100.0) <= PCT_SUM_TOLERANCE,
+          "percentages sum to {:.2f}% (expected 100 +/- {})".format(total_pct, PCT_SUM_TOLERANCE))
+
+    # vaccination_coverage
+    freshness("vaccination_coverage"); row_count("vaccination_coverage")
+    non_negative("vaccination_coverage", "record_count")
+    ts = latest_ts("vaccination_coverage")
+    bad = int(scalar("SELECT COUNT(*) FROM vaccination_coverage WHERE computed_at = %s AND (dose_number < 1 OR dose_number > %s)", ts, MAX_DOSE_NUMBER) or 0) if ts else 0
+    check("vaccination_coverage", "dose_range", bad == 0,
+          "all dose_number in [1-{}]".format(MAX_DOSE_NUMBER) if bad == 0 else "{} rows out of range".format(bad))
+
+    conn.close()
+    SEP = "=" * 60
+    print("\n" + SEP)
+    print("  EPIDEMIC ENGINE -- DATA QUALITY MONITOR  (Team 09)")
+    print("  Run at: " + datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'))
+    print(SEP + "\n")
+    by_table = {}
+    for r in results:
+        by_table.setdefault(r["table"], []).append(r)
+    for table, checks in by_table.items():
+        print("  Table: " + table)
+        for c in checks:
+            status = "PASS" if c["passed"] else "FAIL"
+            print("    [{}]  {:<22}  {}".format(status, c["name"], c["detail"]))
+        print()
+    passed = sum(1 for r in results if r["passed"])
+    total  = len(results)
+    print(SEP)
+    print("  RESULT:  {} / {} checks passed".format(passed, total))
+    print("  STATUS:  " + ("HEALTHY" if passed == total else "UNHEALTHY"))
+    print(SEP + "\n")
+    sys.exit(0 if passed == total else 1)
+---
+# Phase 3 — Advanced Alerter Job (Q3)
+# Reads analytics tables from PostgreSQL, evaluates 3 alert conditions,
+# writes fired alerts to pipeline_alerts table and Kafka alerts topic.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: advanced-alerter
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: alerter
+          image: python:3.11-slim
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          env:
+            - name: PG_HOST
+              value: "postgres-service"
+            - name: PG_PORT
+              value: "5432"
+            - name: PG_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_DB
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            - name: KAFKA_BOOTSTRAP
+              value: "kafka-team09.ds551-2026-spring-819f1f.svc.cluster.local:9092"
+            - name: KAFKA_ALERT_TOPIC
+              value: "ds551-s26.team09.alerts"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              pip install psycopg2-binary kafka-python-ng --target=/tmp/pkgs --quiet
+              PYTHONPATH=/tmp/pkgs python3 /tmp/alerter.py
+          volumeMounts:
+            - name: script
+              mountPath: /tmp/alerter.py
+              subPath: alerter.py
+      volumes:
+        - name: script
+          configMap:
+            name: phase3-alerter-script
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: phase3-alerter-script
+data:
+  alerter.py: |
+    import sys, os, json, uuid
+    sys.path.insert(0, '/tmp/pkgs')
+    import psycopg2
+    from datetime import datetime, timezone, timedelta
+
+    PG_HOST   = os.environ["PG_HOST"]
+    PG_PORT   = int(os.environ.get("PG_PORT", "5432"))
+    PG_DB     = os.environ.get("PG_DB", "epidemic")
+    PG_USER   = os.environ.get("PG_USER", "epidemic")
+    PG_PASS   = os.environ.get("PG_PASSWORD", "")
+    KAFKA_BOOTSTRAP   = os.environ.get("KAFKA_BOOTSTRAP", "")
+    KAFKA_ALERT_TOPIC = os.environ.get("KAFKA_ALERT_TOPIC", "ds551-s26.team09.alerts")
+    DEDUP_WINDOW_MIN  = 60
+
+    conn = psycopg2.connect(host=PG_HOST, port=PG_PORT, dbname=PG_DB, user=PG_USER, password=PG_PASS)
+    conn.autocommit = True
+    cur = conn.cursor()
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS pipeline_alerts (
+            alert_id     TEXT PRIMARY KEY,
+            alert_type   TEXT NOT NULL,
+            severity     TEXT NOT NULL,
+            location     TEXT,
+            window_start TIMESTAMPTZ,
+            message      TEXT NOT NULL,
+            fired_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+    """)
+
+    def scalar(sql, *params):
+        cur.execute(sql, params); row = cur.fetchone(); return row[0] if row else None
+
+    def is_duplicate(alert_type, location, window_start):
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=DEDUP_WINDOW_MIN)
+        cnt = scalar(
+            "SELECT COUNT(*) FROM pipeline_alerts WHERE alert_type=%s AND location=%s "
+            "AND window_start=%s AND fired_at > %s",
+            alert_type, location, window_start, cutoff)
+        return (int(cnt) if cnt else 0) > 0
+
+    kafka_producer = None
+    if KAFKA_BOOTSTRAP:
+        try:
+            from kafka import KafkaProducer
+            kafka_producer = KafkaProducer(
+                bootstrap_servers=KAFKA_BOOTSTRAP,
+                value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+            )
+        except Exception as e:
+            print("[WARN] Kafka unavailable: {}; alerts will be DB-only".format(e))
+
+    alerts_fired = [0]
+
+    def fire(alert_type, severity, location, window_start, message):
+        if is_duplicate(alert_type, location, window_start):
+            print("[DEDUP]  {} @ {} already fired within {} min".format(alert_type, location, DEDUP_WINDOW_MIN))
+            return
+        alert_id = str(uuid.uuid4())
+        cur.execute(
+            "INSERT INTO pipeline_alerts (alert_id, alert_type, severity, location, window_start, message, fired_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (alert_id, alert_type, severity, location, window_start,
+             message, datetime.now(timezone.utc)))
+        alert = {"alert_id": alert_id, "alert_type": alert_type, "severity": severity,
+                 "location": location, "message": message,
+                 "fired_at": datetime.now(timezone.utc).isoformat()}
+        if kafka_producer:
+            kafka_producer.send(KAFKA_ALERT_TOPIC, value=alert)
+            print("[ALERT]  {} | {} @ {} -> DB + Kafka({})".format(severity.upper(), alert_type, location, KAFKA_ALERT_TOPIC))
+        else:
+            print("[ALERT]  {} | {} @ {} -> DB only | {}".format(severity.upper(), alert_type, location, message))
+        alerts_fired[0] += 1
+
+    # Condition 1: Hospital admission spike
+    print("\n--- Condition 1: Hospital Admission Spikes ---")
+    try:
+        cur.execute("""
+            SELECT window_start, window_end, SUM(event_count) AS cnt
+            FROM severity_trend
+            WHERE event_type = 'hospital_admission'
+            GROUP BY window_start, window_end ORDER BY window_start
+        """)
+        rows = cur.fetchall()
+        if len(rows) >= 2:
+            baseline = float(sum(r[2] for r in rows[:-1])) / float(len(rows) - 1)
+            ws, we, latest_cnt = rows[-1]
+            latest_cnt = float(latest_cnt)
+            ratio = latest_cnt / baseline if baseline > 0 else 0.0
+            if ratio >= 2.0:
+                fire("admission_spike", "severe", "cluster-wide", ws,
+                     "Admissions {:.0f} = {:.1f}x baseline ({:.0f})".format(latest_cnt, ratio, baseline))
+            elif ratio >= 1.5:
+                fire("admission_spike", "moderate", "cluster-wide", ws,
+                     "Admissions {:.0f} = {:.1f}x baseline ({:.0f})".format(latest_cnt, ratio, baseline))
+            else:
+                print("  OK -- latest window {:.0f} vs baseline {:.0f} ({:.2f}x)".format(latest_cnt, baseline, ratio))
+        else:
+            print("  Insufficient data for spike check")
+    except Exception as e:
+        print("  ERROR: {}".format(e))
+
+    # Condition 2: Severity escalation
+    print("\n--- Condition 2: Severity Escalation ---")
+    try:
+        cur.execute("""
+            SELECT window_start,
+                   SUM(CASE WHEN severity='severe' THEN event_count ELSE 0 END)::float AS severe,
+                   SUM(event_count)::float AS total
+            FROM severity_trend
+            WHERE computed_at = (SELECT MAX(computed_at) FROM severity_trend)
+            GROUP BY window_start ORDER BY window_start DESC LIMIT 3
+        """)
+        for ws, severe, total in cur.fetchall():
+            pct = (float(severe) / float(total) * 100.0) if total and float(total) > 0 else 0.0
+            if pct >= 35.0:
+                fire("severity_escalation", "severe", "cluster-wide", ws,
+                     "Severe cases = {:.1f}% of total (threshold: 35%)".format(pct))
+            elif pct >= 20.0:
+                fire("severity_escalation", "moderate", "cluster-wide", ws,
+                     "Severe cases = {:.1f}% of total (threshold: 20%)".format(pct))
+            else:
+                print("  OK -- severe% = {:.1f}% at window {}".format(pct, ws))
+    except Exception as e:
+        print("  ERROR: {}".format(e))
+
+    # Condition 3: Vaccination gap
+    print("\n--- Condition 3: Vaccination Gaps ---")
+    try:
+        cur.execute("""
+            SELECT v1.region, v1.record_count::float AS d1, v2.record_count::float AS d2
+            FROM vaccination_coverage v1
+            JOIN vaccination_coverage v2
+              ON v1.region = v2.region AND v1.vaccine_type = v2.vaccine_type
+                 AND v1.computed_at = v2.computed_at
+            WHERE v1.computed_at = (SELECT MAX(computed_at) FROM vaccination_coverage)
+              AND v1.dose_number = 1 AND v2.dose_number = 2
+        """)
+        for region, d1, d2 in cur.fetchall():
+            d1 = float(d1); d2 = float(d2)
+            if d2 > 0 and d1 / d2 > 2.0:
+                fire("vaccination_gap", "moderate", region,
+                     datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0),
+                     "{}: dose-1={:.0f}, dose-2={:.0f} -- gap ratio {:.1f}x".format(region, d1, d2, d1/d2))
+            else:
+                print("  OK -- {}: dose-1={:.0f}, dose-2={}".format(region, d1, "{:.0f}".format(d2) if d2 else "N/A"))
+    except Exception as e:
+        print("  ERROR: {}".format(e))
+
+    if kafka_producer:
+        kafka_producer.flush()
+        kafka_producer.close()
+    conn.close()
+    print("\n=== Alerter complete: {} alert(s) fired ===\n".format(alerts_fired[0]))
