@@ -4,6 +4,8 @@ metadata:
   name: epidemic-pipeline
 spec:
   params:
+    - name: input-kafka-bootstrap
+      type: string
     - name: kafka-bootstrap
       type: string
     - name: input-topic
@@ -26,6 +28,8 @@ spec:
       taskRef:
         name: validate-events
       params:
+        - name: input-kafka-bootstrap
+          value: $(params.input-kafka-bootstrap)
         - name: kafka-bootstrap
           value: $(params.kafka-bootstrap)
         - name: input-topic

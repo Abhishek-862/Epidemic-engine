@@ -1,0 +1,28 @@
+---
+# Local Postgres for the Phase 2.5 POC.
+# Mirrors the credentials used by k8s/postgres.yaml so the same Python
+# code paths work locally and in OpenShift.
+#
+#   docker compose -f phase25/docker-compose.yml up -d
+#   docker compose -f phase25/docker-compose.yml down -v   # wipes data
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: phase25-postgres
+    environment:
+      POSTGRES_DB: epidemic
+      POSTGRES_USER: epidemic
+      POSTGRES_PASSWORD: epidemic-pass-team09
+    ports:
+      - "5432:5432"
+    volumes:
+      - phase25-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "epidemic", "-d", "epidemic"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  phase25-pgdata:
