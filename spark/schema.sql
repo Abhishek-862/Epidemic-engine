@@ -40,3 +40,17 @@ CREATE TABLE IF NOT EXISTS event_type_distribution (
     event_count   BIGINT       NOT NULL,
     percentage    NUMERIC(5,2) NOT NULL
 );
+
+-- ---------------------------------------------------------------------------
+-- Analytic 4: Vaccination Coverage (Change Order CO-2026-01)
+-- One row per (run, region, vaccine_type, dose_number).
+-- Counts how many vaccination_record events were administered per region,
+-- broken down by vaccine type and dose number.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS vaccination_coverage (
+    computed_at   TIMESTAMPTZ NOT NULL,
+    region        TEXT        NOT NULL,
+    vaccine_type  TEXT        NOT NULL,
+    dose_number   INTEGER     NOT NULL,
+    record_count  BIGINT      NOT NULL
+);

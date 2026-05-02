@@ -53,6 +53,7 @@ TOPICS = [
     f"ds551-s26.{TEAM_ID}.clinic_visits",
     f"ds551-s26.{TEAM_ID}.hospital_admissions",
 ]
+VACCINATION_TOPIC = f"ds551-s26.{TEAM_ID}.vaccination_records"
 
 
 # ---------------------------------------------------------------------------
@@ -148,9 +149,57 @@ def run_analytics(spark, events: list):
 
 
 # ---------------------------------------------------------------------------
+# Step 2b — Analytic 4: Vaccination Coverage (CO-2026-01)
+# Reads vaccination_records topic separately (different schema: region,
+# vaccine_type, dose_number instead of location/severity).
+# ---------------------------------------------------------------------------
+def run_vaccination_analytics(spark, batch_size: int):
+    log.info("Reading vaccination events from: %s", VACCINATION_TOPIC)
+    consumer = KafkaConsumer(
+        VACCINATION_TOPIC,
+        bootstrap_servers=KAFKA_BOOTSTRAP,
+        auto_offset_reset="earliest",
+        enable_auto_commit=False,
+        group_id=None,
+        value_deserializer=lambda m: json.loads(m.decode("utf-8")),
+        consumer_timeout_ms=20000,
+    )
+    vax_events = []
+    for msg in consumer:
+        vax_events.append(msg.value)
+        if len(vax_events) >= batch_size:
+            break
+    consumer.close()
+    log.info("Read %d vaccination events", len(vax_events))
+
+    if not vax_events:
+        log.warning("No vaccination events found — skipping Analytic 4.")
+        return None
+
+    records = [
+        {
+            "region":       e.get("region") or "unknown",
+            "vaccine_type": e.get("vaccine_type") or "unknown",
+            "dose_number":  int(e.get("dose_number", 0)),
+        }
+        for e in vax_events
+    ]
+
+    df = spark.createDataFrame(records)
+    coverage = (
+        df.groupBy("region", "vaccine_type", "dose_number")
+          .count()
+          .withColumnRenamed("count", "record_count")
+          .orderBy("region", "vaccine_type", "dose_number")
+    )
+    log.info("Analytic 4 — vaccination coverage rows: %d", coverage.count())
+    return coverage
+
+
+# ---------------------------------------------------------------------------
 # Step 3 — Write results to PostgreSQL
 # ---------------------------------------------------------------------------
-def write_to_postgres(loc_counts, severity_trend, type_dist):
+def write_to_postgres(loc_counts, severity_trend, type_dist, vaccination_coverage=None):
     conn = psycopg2.connect(
         host=PG_HOST, port=int(PG_PORT),
         dbname=PG_DB, user=PG_USER, password=PG_PASSWORD,
@@ -191,6 +240,19 @@ def write_to_postgres(loc_counts, severity_trend, type_dist):
         )
         log.info("Wrote %d rows to event_type_distribution", len(rows))
 
+    if vaccination_coverage is not None:
+        rows = vaccination_coverage.collect()
+        if rows:
+            execute_values(
+                cur,
+                """INSERT INTO vaccination_coverage
+                       (computed_at, region, vaccine_type, dose_number, record_count)
+                   VALUES %s""",
+                [(now, r.region, r.vaccine_type, r.dose_number, r.record_count)
+                 for r in rows],
+            )
+            log.info("Wrote %d rows to vaccination_coverage", len(rows))
+
     conn.commit()
     cur.close()
     conn.close()
@@ -220,7 +282,8 @@ def main():
     spark.sparkContext.setLogLevel("WARN")
 
     loc_counts, severity_trend, type_dist = run_analytics(spark, events)
-    write_to_postgres(loc_counts, severity_trend, type_dist)
+    vaccination_coverage = run_vaccination_analytics(spark, BATCH_SIZE)
+    write_to_postgres(loc_counts, severity_trend, type_dist, vaccination_coverage)
 
     spark.stop()
     log.info("=== Phase 2 Analytics complete ===")

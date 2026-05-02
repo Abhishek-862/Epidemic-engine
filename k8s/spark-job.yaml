@@ -117,6 +117,15 @@ spec:
                       percentage   NUMERIC(5,2) NOT NULL
                   );
               """)
+              cur.execute("""
+                  CREATE TABLE IF NOT EXISTS vaccination_coverage (
+                      computed_at  TIMESTAMPTZ NOT NULL,
+                      region       TEXT        NOT NULL,
+                      vaccine_type TEXT        NOT NULL,
+                      dose_number  INTEGER     NOT NULL,
+                      record_count BIGINT      NOT NULL
+                  );
+              """)
 
               conn.commit()
               cur.close()
@@ -161,6 +170,7 @@ spec:
                   f"ds551-s26.{TEAM_ID}.clinic_visits",
                   f"ds551-s26.{TEAM_ID}.hospital_admissions",
               ]
+              VACCINATION_TOPIC = f"ds551-s26.{TEAM_ID}.vaccination_records"
 
               # --- Read from Kafka ---
               log.info("=== Phase 2 PySpark Analytics starting (team=%s) ===", TEAM_ID)
@@ -251,6 +261,44 @@ spec:
               )
               log.info("Analytic 3 — event type distribution rows: %d", type_dist.count())
 
+              # Analytic 4: Vaccination Coverage (CO-2026-01)
+              log.info("Reading vaccination events from: %s", VACCINATION_TOPIC)
+              vax_events = []
+              vax_consumer = KafkaConsumer(
+                  VACCINATION_TOPIC,
+                  bootstrap_servers=KAFKA_BOOTSTRAP,
+                  auto_offset_reset="earliest",
+                  enable_auto_commit=False,
+                  group_id=None,
+                  value_deserializer=lambda m: json.loads(m.decode("utf-8")),
+                  consumer_timeout_ms=20000,
+              )
+              for msg in vax_consumer:
+                  vax_events.append(msg.value)
+                  if len(vax_events) >= BATCH_SIZE:
+                      break
+              vax_consumer.close()
+              log.info("Read %d vaccination events", len(vax_events))
+
+              vaccination_coverage = None
+              if vax_events:
+                  vax_records = [
+                      {
+                          "region":       e.get("region") or "unknown",
+                          "vaccine_type": e.get("vaccine_type") or "unknown",
+                          "dose_number":  int(e.get("dose_number", 0)),
+                      }
+                      for e in vax_events
+                  ]
+                  vax_df = spark.createDataFrame(vax_records)
+                  vaccination_coverage = (
+                      vax_df.groupBy("region", "vaccine_type", "dose_number")
+                            .count()
+                            .withColumnRenamed("count", "record_count")
+                            .orderBy("region", "vaccine_type", "dose_number")
+                  )
+                  log.info("Analytic 4 — vaccination coverage rows: %d", vaccination_coverage.count())
+
               # --- Write to PostgreSQL ---
               conn = psycopg2.connect(
                   host=PG_HOST, port=int(PG_PORT),
@@ -290,6 +338,19 @@ spec:
                       [(now, r.event_type, r.event_count, float(r.percentage)) for r in rows],
                   )
                   log.info("Wrote %d rows to event_type_distribution", len(rows))
+
+              if vaccination_coverage is not None:
+                  rows = vaccination_coverage.collect()
+                  if rows:
+                      execute_values(
+                          cur,
+                          """INSERT INTO vaccination_coverage
+                                 (computed_at, region, vaccine_type, dose_number, record_count)
+                             VALUES %s""",
+                          [(now, r.region, r.vaccine_type, r.dose_number, r.record_count)
+                           for r in rows],
+                      )
+                      log.info("Wrote %d rows to vaccination_coverage", len(rows))
 
               conn.commit()
               cur.close()

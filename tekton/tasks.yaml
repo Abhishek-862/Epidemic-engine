@@ -46,8 +46,9 @@ spec:
         OUTPUT_TOPIC    = "$(params.output-topic)"
         BATCH_SIZE      = int("$(params.batch-size)")
 
-        VALID_EVENT_TYPES = {"symptom_report", "clinic_visit", "hospital_admission"}
+        VALID_EVENT_TYPES = {"symptom_report", "clinic_visit", "hospital_admission", "vaccination_record"}
         REQUIRED_FIELDS   = {"event_id", "event_type", "patient_id", "timestamp"}
+        VACCINATION_EXTRA_FIELDS = {"vaccine_type", "dose_number", "administered_at", "region"}
 
         def is_iso8601(value):
             try:
@@ -74,6 +75,10 @@ spec:
                 return False, f"invalid event_type: {event['event_type']}"
             if not is_iso8601(event["timestamp"]):
                 return False, f"unparseable timestamp: {event['timestamp']}"
+            if event["event_type"] == "vaccination_record":
+                missing_vax = VACCINATION_EXTRA_FIELDS - event.keys()
+                if missing_vax:
+                    return False, f"vaccination_record missing fields: {missing_vax}"
             return True, None
 
         consumer = KafkaConsumer(
@@ -132,6 +137,8 @@ spec:
       type: string
     - name: hospital-admissions-topic
       type: string
+    - name: vaccination-records-topic
+      type: string
     - name: team-id
       type: string
     - name: batch-size
@@ -162,18 +169,20 @@ spec:
         logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
         log = logging.getLogger(__name__)
 
-        KAFKA_BOOTSTRAP     = "$(params.kafka-bootstrap)"
-        INPUT_TOPIC         = "$(params.input-topic)"
-        SYMPTOM_TOPIC       = "$(params.symptom-topic)"
-        CLINIC_TOPIC        = "$(params.clinic-topic)"
+        KAFKA_BOOTSTRAP           = "$(params.kafka-bootstrap)"
+        INPUT_TOPIC               = "$(params.input-topic)"
+        SYMPTOM_TOPIC             = "$(params.symptom-topic)"
+        CLINIC_TOPIC              = "$(params.clinic-topic)"
         HOSPITAL_ADMISSIONS_TOPIC = "$(params.hospital-admissions-topic)"
-        TEAM_ID             = "$(params.team-id)"
-        BATCH_SIZE          = int("$(params.batch-size)")
+        VACCINATION_RECORDS_TOPIC = "$(params.vaccination-records-topic)"
+        TEAM_ID                   = "$(params.team-id)"
+        BATCH_SIZE                = int("$(params.batch-size)")
 
         ROUTE_MAP = {
-            "symptom_report":   SYMPTOM_TOPIC,
-            "clinic_visit":     CLINIC_TOPIC,
+            "symptom_report":     SYMPTOM_TOPIC,
+            "clinic_visit":       CLINIC_TOPIC,
             "hospital_admission": HOSPITAL_ADMISSIONS_TOPIC,
+            "vaccination_record": VACCINATION_RECORDS_TOPIC,
         }
 
         consumer = KafkaConsumer(

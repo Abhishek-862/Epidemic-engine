@@ -156,6 +156,96 @@ The two tasks are chained via `runAfter` in the Pipeline spec, ensuring strict o
 - Downstream APIs or dashboards consuming from the typed topics
 - Possible alerting on anomalous event patterns
 
+## Change Order CO-2026-01 — vaccination_record
+
+### New Event Type
+
+`vaccination_record` events are published into `ds551-s26.team09.raw` alongside
+the three original event types. They carry `schema_version: 2` and a different
+field set from the base epidemiological events:
+
+```json
+{
+  "event_type": "vaccination_record",
+  "schema_version": 2,
+  "timestamp": "2026-04-27T14:32:00Z",
+  "record_id": "VR123456",
+  "patient_id": "P54321",
+  "region": "Boston",
+  "vaccine_type": "influenza",
+  "dose_number": 1,
+  "administered_at": "2026-04-27T14:30:00Z"
+}
+```
+
+All events (including existing types) now include `schema_version: 2`. The
+validator accepts `schema_version` as an optional enrichment field and does not
+require it for older event types.
+
+### Validator Handling
+
+`vaccination_record` is added to `VALID_EVENT_TYPES`. Because it carries
+`record_id` rather than `event_id`, the existing `enrich_event_id()` function
+in `validate-events` already synthesizes `event_id` from `record_id` before the
+required-field check runs. Additionally, a type-specific check verifies that all
+vaccination-specific required fields are present (`vaccine_type`, `dose_number`,
+`administered_at`, `region`). A `vaccination_record` missing any of these fields
+is discarded as invalid.
+
+### Routing
+
+After validation, `vaccination_record` events are routed to a dedicated typed
+topic by the `route-and-enrich` task:
+
+```text
+ds551-s26.team09.vaccination_records
+```
+
+This keeps vaccination data separate from clinical event topics so that
+downstream consumers can subscribe independently. The three original typed topics
+(`symptom_reports`, `clinic_visits`, `hospital_admissions`) are unaffected.
+
+### Downstream Analytic — Vaccination Coverage
+
+The Phase 2 Spark analytics job (`spark/analytics.py`) reads from
+`vaccination_records` and computes **Analytic 4: Vaccination Coverage**:
+
+- Groups records by `region`, `vaccine_type`, and `dose_number`
+- Counts total doses administered per group
+- Writes results to the `vaccination_coverage` PostgreSQL table
+
+Schema:
+
+```sql
+vaccination_coverage (
+    computed_at   TIMESTAMPTZ,
+    region        TEXT,
+    vaccine_type  TEXT,
+    dose_number   INTEGER,
+    record_count  BIGINT
+)
+```
+
+Sample query:
+
+```sql
+SELECT region, vaccine_type, dose_number, record_count
+  FROM vaccination_coverage
+ ORDER BY region, vaccine_type, dose_number;
+```
+
+This surfaces where vaccination is occurring, which vaccine types are most
+administered, and the first-dose vs. booster breakdown per region — a direct
+input to outbreak prediction and coverage gap analysis.
+
+### schema_version
+
+`schema_version: 2` is now present on all events from the upstream generator.
+The validator does not assert a specific version; it is forwarded as-is through
+the pipeline and stored in the typed topics for any future schema-migration tooling.
+
+---
+
 ## Technology Choices
 
 **Kafka / Topic Design:**

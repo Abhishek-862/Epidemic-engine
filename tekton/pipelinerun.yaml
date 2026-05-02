@@ -1,7 +1,7 @@
 apiVersion: tekton.dev/v1beta1
 kind: PipelineRun
 metadata:
-  name: epidemic-pipeline-run-14
+  name: epidemic-pipeline-run-15
 spec:
   pipelineRef:
     name: epidemic-pipeline
@@ -20,6 +20,8 @@ spec:
       value: "ds551-s26.team09.clinic_visits"
     - name: hospital-admissions-topic
       value: "ds551-s26.team09.hospital_admissions"
+    - name: vaccination-records-topic
+      value: "ds551-s26.team09.vaccination_records"
     - name: team-id
       value: "team09"
     - name: batch-size
