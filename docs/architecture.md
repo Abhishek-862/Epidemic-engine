@@ -1,6 +1,6 @@
 # Architecture Documentation — Epidemic Engine (Team 09)
 
-**DS-551 · Phases 1 + 2 + 2.5 + 3 · Final**  
+**DS-551 · Phases 1 + 2 + 3 · Final**  
 **Team:** Abdul Majid · Jiasong Huang · Abdul Rafay · Abhishek Sharma  
 **Namespace:** `ds551-2026-spring-819f1f`
 
@@ -11,8 +11,7 @@
 The Epidemic Engine is a cloud-native data platform that ingests synthetic
 epidemiological events from Kafka, validates and routes them through a Tekton
 pipeline, aggregates them with PySpark into PostgreSQL, and exposes insights
-through alerting, outbreak prediction, data quality monitoring, and notebook
-visualizations. A Change Order (CO-2026-01) added a fourth event type
+through alerting, data quality monitoring, and notebook visualizations. A Change Order (CO-2026-01) added a fourth event type
 (`vaccination_record`) that flows through a dedicated path end-to-end.
 
 ---
@@ -76,39 +75,21 @@ visualizations. A Change Order (CO-2026-01) added a fourth event type
 │    event_count_by_location      severity_trend                      │
 │    event_type_distribution      vaccination_coverage                │
 │                                                                     │
-│  Phase 2.5 tables                                                   │
-│    hourly_admissions_by_location   admission_forecast               │
-│    forecast_model_runs             forecast_anomalies               │
-│    pipeline_health                 job_runs                         │
-│                                                                     │
 │  Phase 3 tables                                                     │
 │    pipeline_alerts                                                  │
 └──────────┬───────────────────────────────────────────┬─────────────┘
            │                                           │
-           ▼                                           ▼
-┌──────────────────────────┐             ┌─────────────────────────────┐
-│  OUTBREAK PREDICTION     │  Phase 2.5  │  DATA QUALITY MONITOR       │  Phase 3
-│  phase25/feature1-       │             │  data_quality/monitor.py    │
-│  forecast/forecast.py    │             │                             │
-│  • Prophet / SARIMA /    │             │  18 checks across 4 tables: │
-│    seasonal-naive        │             │  freshness · row_count      │
-│  • 48-hr per-location    │             │  non_negative · completeness│
-│    forecast              │             │  pct_sum · dose_range       │
-│  • 95% confidence band   │             │  idempotency                │
-│  • K8s CronJob, hourly   │             │  Exits 1 if any check fails │
-└──────────┬───────────────┘             └─────────────────────────────┘
-           │
-           ▼
-┌──────────────────────────┐
-│  ANOMALY DETECTION       │  Phase 2.5
-│  phase25/feature2-       │
-│  anomaly/anomaly.py      │
-│  • Residual = actual −   │
-│    yhat vs band          │
-│  • mild / moderate /     │
-│    severe by σ distance  │
-│  • Idempotent UPSERT     │
-└──────────┬───────────────┘
+           │                             ┌─────────────────────────────┐
+           │                             │  DATA QUALITY MONITOR       │  Phase 3
+           │                             │  data_quality/monitor.py    │
+           │                             │                             │
+           │                             │  18 checks across 4 tables: │
+           │                             │  freshness · row_count      │
+           │                             │  non_negative · completeness│
+           │                             │  pct_sum · dose_range       │
+           │                             │  idempotency                │
+           │                             │  Exits 1 if any check fails │
+           │                             └─────────────────────────────┘
            │
            ▼
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -150,7 +131,7 @@ visualizations. A Change Order (CO-2026-01) added a fourth event type
 | `ds551-s26.team09.validated` | internal | validate-events | route-and-enrich |
 | `ds551-s26.team09.symptom_reports` | output | route-and-enrich | Spark analytics |
 | `ds551-s26.team09.clinic_visits` | output | route-and-enrich | Spark analytics |
-| `ds551-s26.team09.hospital_admissions` | output | route-and-enrich | Spark analytics + forecast |
+| `ds551-s26.team09.hospital_admissions` | output | route-and-enrich | Spark analytics |
 | `ds551-s26.team09.vaccination_records` | output (CO-2026-01) | route-and-enrich | Spark analytics |
 | `ds551-s26.team09.alerts` | output | alerter.py | downstream consumers |
 
@@ -167,12 +148,6 @@ visualizations. A Change Order (CO-2026-01) added a fourth event type
 | `severity_trend` | 2 | Spark job | Hourly event counts by severity + event_type |
 | `event_type_distribution` | 2 | Spark job | % share of each event type per run |
 | `vaccination_coverage` | 2 / CO-2026-01 | Spark job | Doses by region, vaccine_type, dose_number |
-| `hourly_admissions_by_location` | 2.5 | seed / rollup | Per-location hourly admission counts (forecast input) |
-| `admission_forecast` | 2.5 | forecast.py | 48-hour yhat + confidence band per location |
-| `forecast_model_runs` | 2.5 | forecast.py | Run metadata, model used, rows written |
-| `forecast_anomalies` | 2.5 | anomaly.py | Hours where actual fell outside forecast band |
-| `pipeline_health` | 2.5 | health_monitor.py | Data freshness status per analytics table |
-| `job_runs` | 2.5 | idempotent_writer.py | Crash-safe run tracking for analytics job |
 | `pipeline_alerts` | 3 | alerter.py | Fired alert history for deduplication + audit |
 
 ---
@@ -183,15 +158,11 @@ visualizations. A Change Order (CO-2026-01) added a fourth event type
 |------|-------|------|
 | `tekton/tasks.yaml` | 1 | validate-events + route-and-enrich Task definitions |
 | `tekton/pipeline.yaml` | 1 | Pipeline chaining the two tasks with runAfter |
-| `tekton/pipelinerun.yaml` | 1 | Live param values, bumped to run-15 for CO-2026-01 |
+| `tekton/pipelinerun.yaml` | 1 | Live param values, bumped to run-16 for CO-2026-01 |
 | `k8s/postgres.yaml` | 2 | PostgreSQL 15 Deployment + PVC + Secret + Service |
 | `k8s/spark-job.yaml` | 2 | Kubernetes Job — schema setup + PySpark analytics |
 | `spark/analytics.py` | 2 | PySpark batch analytics (4 analytics, reads 4 Kafka topics) |
 | `spark/schema.sql` | 2 | DDL for all 4 Phase 2 analytics tables |
-| `phase25/feature1-forecast/forecast.py` | 2.5 | Prophet/SARIMA 48-hour outbreak prediction |
-| `phase25/feature2-anomaly/anomaly.py` | 2.5 | Forecast-residual anomaly detection |
-| `phase25/feature1/poc/health_monitor.py` | 2.5 | Data freshness monitor POC |
-| `phase25/feature2/poc/idempotent_writer.py` | 2.5 | Crash-safe analytics writer POC |
 | `alerting/alerter.py` | 3 | Advanced alerter — 3 conditions, Kafka + DB output |
 | `data_quality/monitor.py` | 3 | Data quality monitor — 18 checks, exits 1 on failure |
 | `notebooks/analysis.ipynb` | 3 | Jupyter visualizations of all 4 analytics tables |
@@ -245,34 +216,6 @@ Results are written to PostgreSQL via `psycopg2`.
 
 ---
 
-## Phase 2.5 — Resilience and Observability
-
-**Outbreak Prediction** (`phase25/feature1-forecast/forecast.py`)
-- Trains one time-series model per location on `hourly_admissions_by_location`
-- Model stack: Prophet (preferred) → SARIMA(1,1,1)(0,1,1,24) → seasonal-naive
-- Produces 48-hour-ahead forecasts with 95% confidence bands
-- Writes to `admission_forecast` + `forecast_model_runs` (run tracking)
-- Runs as a Kubernetes CronJob (hourly)
-
-**Anomaly Detection** (`phase25/feature2-anomaly/anomaly.py`)
-- Joins `admission_forecast` with `hourly_admissions_by_location`
-- Flags hours where actual falls outside the 95% forecast band
-- Classifies by σ distance: mild / moderate / severe
-- Idempotent UPSERT keyed on `(location, target_window_start)`
-
-**Data Freshness Monitor** (`phase25/feature1/poc/health_monitor.py`)
-- Queries `MAX(computed_at)` per analytics table
-- Classifies as fresh / stale / critical / never-run
-- Writes summary to `pipeline_health`
-
-**Idempotent Analytics Writer** (`phase25/feature2/poc/idempotent_writer.py`)
-- Tracks runs in `job_runs` table
-- DELETE-before-INSERT keyed on `computed_at`
-- Single transaction covering all three tables + `job_runs` update
-- Demonstrates crash → rollback → clean re-run
-
----
-
 ## Phase 3 — Alerting, Quality, and Visualization
 
 **Advanced Alerter** (`alerting/alerter.py`)
@@ -284,7 +227,7 @@ Results are written to PostgreSQL via `psycopg2`.
 - Publishes JSON to `ds551-s26.team09.alerts` Kafka topic + `pipeline_alerts` table
 
 **Data Quality Monitor** (`data_quality/monitor.py`)
-- 18 checks across all 4 analytics tables + `job_runs`
+- 18 checks across all 4 analytics tables
 - Checks: freshness, row_count, non_negative, location_coverage, severity_coverage,
   event_type completeness, percentage integrity, dose_range, idempotency
 - Exits 0 (healthy) or 1 (any failure) — usable as a CI gate
@@ -341,7 +284,6 @@ it as an optional pass-through field and does not require it for backward compat
 | Kafka client | `kafka-python-ng` | `kafka-python` breaks on Python 3.11+; ng fork is maintained |
 | Analytics runtime | PySpark (local[*]) in K8s Job | Full Spark API without cluster overhead; `apache/spark:3.5.0` image bundles Java |
 | Database | PostgreSQL 15 | Reliable, SQL-queryable, supports TimescaleDB extension if needed later |
-| Forecast model | Prophet → SARIMA → naive | Automatic fallback ensures the CronJob always produces output regardless of installed libs |
 | Alert deduplication | 60-min window in `pipeline_alerts` | Prevents alert storms on repeated Spark job runs without a separate state store |
 | Analytics vs streaming | Batch (K8s Job) | Structured Streaming requires spark-sql-kafka JAR + additional memory; batch is self-contained |
 
